@@ -249,6 +249,7 @@ See `docs/decisions/0012-notes.md`.
 | fixed | `category` clinical-note, `status` current | done | same | |
 | `text` (embedded base64 + mediaType) | `content.attachment` | done | `embedded_base64_keeps_its_media_type` | |
 | `text/reference` (narrative) | `content.attachment`: `application/xhtml+xml` when the narrative has markup, else text/plain | done (ADR 0064) | `narrative_with_markup_becomes_html_content`, `narrative_reference_becomes_plain_text_content`, golden `notes` | |
+| No usable body (no text, or invalid base64) | no DocumentReference | done (ADR 0074) | `a_note_with_no_body_is_left_out`, `invalid_base64_is_dropped_with_a_warning` | `note.content.missing` |
 | `effectiveTime` | `context.period` | done | `author_and_time_set_author_date_and_period` | |
 | `author` | `author`, `date`, Provenance | done | same | |
 | Encounter link | `context.encounter` | done (ADR 0025) | golden | |
@@ -275,6 +276,8 @@ See `docs/decisions/0014-goals.md`.
 | C-CDA | FHIR | Status | Test | Validated |
 |---|---|---|---|---|
 | Goal Observation code / value | `description` | done | `description_is_the_code_or_the_value_for_assertion` | |
+| Goal `text`, with no usable code or value | `description.text` | done (ADR 0074) | `a_goal_with_only_text_is_described_by_it` | |
+| No usable code, value or text | `description` from the data-absent-reason code system | done (ADR 0074) | `a_goal_with_nothing_to_describe_it_is_marked_absent`, `an_absent_description_keeps_the_reason_the_document_gives` | `goal.description.missing` |
 | `statusCode` | `lifecycleStatus` | done | `status_map` | |
 | `effectiveTime` | `startDate`, `target.dueDate` | done | `dates_become_start_and_target` | |
 | `author` | `expressedBy`, Provenance | done | | |
@@ -326,7 +329,7 @@ See `docs/decisions/0017-coverage.md`.
 | Covered party id / role | `identifier`, `relationship` | done | same | |
 | Policy holder id | `subscriberId` | done | same | |
 | Policy ids | `class` (group) | done | same | |
-| Payer performer | `payor` (Organization) | done | `missing_payer_and_role_are_reported` | |
+| Payer performer | `payor` (Organization); a data-absent-reason with no named payer (ADR 0074) | done | `missing_payer_and_role_are_reported`, `a_payer_with_no_named_organization_is_marked_unknown` | `coverage.payor.missing` |
 | Subscriber id, group | `subscriberId`, `class` | done (ADR 0017) | golden `coverage` | |
 | Subscriber as a person | `subscriber` (Patient when the covered party is SELF, otherwise a RelatedPerson) | done (ADR 0051) | `self_subscriber_is_the_patient`, golden `coverage` | |
 | Plan (REFR act, mood DEF: id and text) | `class` (type plan, `value`, `name`) | done (ADR 0062) | `plan_name_and_member_period`, golden `coverage` | |
@@ -375,6 +378,7 @@ See `docs/decisions/0020-composition.md`.
 |---|---|---|---|---|
 | `ClinicalDocument/id` | `identifier` | done | golden `composition` | |
 | `code` | `type` | done | `header_fields_and_sections` | |
+| No usable `code` | `type` from the data-absent-reason code system | done (ADR 0074) | `missing_type_is_marked_absent` | `composition.type.missing` |
 | `title` | `title` | done | same | |
 | `effectiveTime` | `date` | done | same | |
 | `author` | `author` (Practitioner) | done | `missing_author_is_marked_absent_not_skipped` | |

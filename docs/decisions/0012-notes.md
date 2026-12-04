@@ -11,4 +11,5 @@ Status: accepted. Source: IG page "CF-notes".
 
 ## Update (docs refresh)
 
-Section narrative became XHTML in ADR 0052. A note's content from a narrative reference is still plain text.
+Section narrative became XHTML in ADR 0052. A note's content from a narrative reference is still plain text. A note
+with no usable body is not converted (ADR 0074).
