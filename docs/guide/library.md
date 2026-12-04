@@ -69,6 +69,10 @@ let options = Options {
 |---|---|---|
 | `arbitrary_precision` | off | Decimals keep their written precision (`5.40` stays `5.40`). Without it they are `f64` numbers, so trailing zeros are dropped (`5.4`). |
 
+Without the feature, every decimal that changes is reported: `decimal.precision.reduced` (info) when only trailing
+zeros were dropped, `decimal.rounded` (warning, so the conversion is `partial`) when the value itself was rounded
+because it has more significant digits than an `f64` holds.
+
 `arbitrary_precision` turns on `serde_json`'s feature of the same name. Cargo enables a feature for every crate in a
 build that uses `serde_json`, not just this one, and with it numbers can no longer be deserialized through buffered
 serde paths (internally tagged and untagged enums, `#[serde(flatten)]`) in those crates. A FHIR model whose resources

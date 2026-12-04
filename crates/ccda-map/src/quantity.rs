@@ -25,7 +25,8 @@ fn is_decimal(text: &str) -> bool {
 }
 
 /// A FHIR decimal number, or `None` if `text` is not a decimal. It keeps the source's precision
-/// only with the `arbitrary_precision` feature.
+/// only with the `arbitrary_precision` feature; without it the number is an `f64`, and nothing is
+/// reported if that drops trailing zeros or rounds. The mappers report both.
 #[must_use]
 pub fn decimal(text: &str) -> Option<Number> {
     let text = text.strip_prefix('+').unwrap_or(text);
@@ -33,6 +34,98 @@ pub fn decimal(text: &str) -> Option<Number> {
         return None;
     }
     serde_json::from_str(text).ok()
+}
+
+/// How a parsed number differs from the decimal text it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    /// Same value, same written precision.
+    None,
+    /// Same value, fewer digits after the point (`5.40` became `5.4`).
+    Precision,
+    /// A different value: significant digits changed (`9007199254740993` became `...994`).
+    Rounded,
+}
+
+/// A numeral as `±0.digits × 10^point`, with leading and trailing zeros removed from `digits`.
+#[derive(Debug, PartialEq, Eq)]
+struct Numeral {
+    negative: bool,
+    digits: String,
+    point: i64,
+    /// Digits written after the decimal point, never below zero.
+    scale: i64,
+}
+
+/// Split a numeral. Accepts the decimal grammar plus the exponent forms `serde_json` writes for
+/// very large and very small `f64`s (`1e20`, `1.5e-7`).
+fn parts(text: &str) -> Option<Numeral> {
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa, exponent) = match body.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().ok()?),
+        None => (body, 0),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{int}{frac}");
+    let significant = all.trim_start_matches('0');
+    let leading = i64::try_from(all.len() - significant.len()).ok()?;
+    let digits = significant.trim_end_matches('0').to_owned();
+    let point = i64::try_from(int.len()).ok()? + exponent - leading;
+    let scale = (i64::try_from(frac.len()).ok()? - exponent).max(0);
+    if digits.is_empty() {
+        // Zero: its sign and point carry no value.
+        return Some(Numeral {
+            negative: false,
+            digits,
+            point: 0,
+            scale,
+        });
+    }
+    Some(Numeral {
+        negative,
+        digits,
+        point,
+        scale,
+    })
+}
+
+/// Compare the source text of a decimal with the text of the number it was parsed into.
+fn loss(source: &str, written: &str) -> Loss {
+    let (Some(src), Some(out)) = (parts(source), parts(written)) else {
+        return Loss::Rounded;
+    };
+    if (src.negative, &src.digits, src.point) != (out.negative, &out.digits, out.point) {
+        Loss::Rounded
+    } else if out.scale < src.scale {
+        Loss::Precision
+    } else {
+        Loss::None
+    }
+}
+
+/// [`decimal`], reporting when the number is not exactly what the document wrote. Without the
+/// `arbitrary_precision` feature numbers are `f64`s: dropping trailing zeros is an info (the value
+/// is unchanged), rounding to a different value is a warning. Returns `None`, without reporting,
+/// when `text` is not a decimal; callers report that in their own terms.
+pub(crate) fn reported_decimal(text: &str, report: &mut Report) -> Option<Number> {
+    let number = decimal(text)?;
+    match loss(text, &number.to_string()) {
+        Loss::None => {}
+        Loss::Precision => report.info(
+            "decimal.precision.reduced",
+            "a decimal lost trailing zeros of its written precision; the `arbitrary_precision` \
+             feature keeps them",
+        ),
+        Loss::Rounded => report.warn(
+            "decimal.rounded",
+            "a decimal has more significant digits than a 64-bit float holds and was rounded; \
+             the `arbitrary_precision` feature keeps it exact",
+        ),
+    }
+    Some(number)
 }
 
 /// The UCUM code for a unit string. Documents often use common non-UCUM spellings (`lb`, `in`,
@@ -80,7 +173,7 @@ fn ucum_code(unit: &str) -> std::borrow::Cow<'_, str> {
 /// is missing or not a decimal.
 pub fn map_quantity(quantity: &Quantity, report: &mut Report) -> Option<Value> {
     let raw = quantity.value.as_deref()?;
-    let Some(number) = decimal(raw) else {
+    let Some(number) = reported_decimal(raw, report) else {
         report.warn(
             "quantity.value.invalid",
             "a quantity value is not a decimal number and was omitted",
@@ -151,8 +244,93 @@ mod tests {
         assert_eq!(v["unit"], "mg/dL");
         assert_eq!(v["system"], "http://unitsofmeasure.org");
         assert_eq!(v["code"], "mg/dL");
-        assert_eq!(v["value"], 5.4);
-        assert!(report.issues.is_empty());
+        // The exact text, so a dependency that turns `arbitrary_precision` back on fails here.
+        assert_eq!(v["value"].to_string(), "5.4");
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].code, "decimal.precision.reduced");
+        assert_eq!(report.issues[0].severity, crate::Severity::Info);
+    }
+
+    #[test]
+    #[cfg(not(feature = "arbitrary_precision"))]
+    fn rounded_decimals_are_warned_without_echoing_them() {
+        for text in [
+            "9007199254740993.0",
+            "0.12345678901234567891",
+            "12345678901234567890.5",
+            "-12345678901234567890",
+        ] {
+            let mut report = Report::default();
+            assert!(
+                map_quantity(&q(text, None), &mut report).is_some(),
+                "{text}"
+            );
+            assert_eq!(report.issues.len(), 1, "{text}");
+            assert_eq!(report.issues[0].code, "decimal.rounded", "{text}");
+            assert_eq!(report.issues[0].severity, crate::Severity::Warning);
+            assert!(!report.issues[0].message.contains("12345"), "{text}");
+        }
+    }
+
+    #[test]
+    fn exact_decimals_are_not_reported() {
+        for text in [
+            "5.4",
+            "7",
+            "+7",
+            "-0.5",
+            "0.0",
+            "100",
+            "12345678901234567890",
+        ] {
+            let mut report = Report::default();
+            assert!(
+                map_quantity(&q(text, None), &mut report).is_some(),
+                "{text}"
+            );
+            assert!(report.issues.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "arbitrary_precision")]
+    fn arbitrary_precision_keeps_long_decimals_exactly() {
+        for text in ["9007199254740993.0", "0.12345678901234567891", "0.000"] {
+            let mut report = Report::default();
+            let v = map_quantity(&q(text, None), &mut report).unwrap();
+            assert_eq!(v["value"].to_string(), text);
+            assert!(report.issues.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn loss_compares_digits_and_written_precision() {
+        for (source, written, want) in [
+            ("5.40", "5.4", Loss::Precision),
+            ("0.000", "0.0", Loss::Precision),
+            ("0.00000010", "1e-7", Loss::Precision),
+            ("5.40", "5.40", Loss::None),
+            ("+7", "7", Loss::None),
+            ("007", "7", Loss::None),
+            ("-0.0", "0.0", Loss::None),
+            ("0.0000001", "1e-7", Loss::None),
+            ("100000000000000000000", "1e20", Loss::None),
+            ("9007199254740993.0", "9007199254740994.0", Loss::Rounded),
+            (
+                "0.12345678901234567891",
+                "0.12345678901234568",
+                Loss::Rounded,
+            ),
+            (
+                "12345678901234567890.5",
+                "1.2345678901234567e19",
+                Loss::Rounded,
+            ),
+            ("-1", "1", Loss::Rounded),
+            ("1.5", "15", Loss::Rounded),
+        ] {
+            assert_eq!(loss(source, written), want, "{source} -> {written}");
+        }
     }
 
     #[test]

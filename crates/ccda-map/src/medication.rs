@@ -8,10 +8,11 @@ use ccda_model::{ClinicalDocument, Quantity, Statement, StatementKind, Time, Val
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, register_organization, register_practitioner, AuthorFields};
+use crate::quantity::reported_decimal;
 use crate::util::nested;
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, map_quantity,
-    Context,
+    Context, Report,
 };
 
 const MEDICATION_ACTIVITY: &str = "2.16.840.1.113883.10.20.22.4.16";
@@ -118,8 +119,8 @@ fn period_unit(unit: &str) -> Option<&'static str> {
     })
 }
 
-fn number(q: &Quantity) -> Option<serde_json::Number> {
-    q.value.as_deref().and_then(crate::decimal)
+fn number(q: &Quantity, report: &mut Report) -> Option<serde_json::Number> {
+    reported_decimal(q.value.as_deref()?, report)
 }
 
 /// Build `Dosage.timing` from the statement's effective times and repeat number.
@@ -191,10 +192,10 @@ fn period(time: &Time, repeat: &mut Map<String, Value>, ctx: &mut Context) {
         return;
     };
     let (low, high, unit) = match (&p.value, &p.low) {
-        (Some(v), _) => (crate::decimal(v), None, p.unit.as_deref()),
+        (Some(v), _) => (reported_decimal(v, ctx.report), None, p.unit.as_deref()),
         (None, Some(l)) => (
-            number(l),
-            p.high.as_ref().and_then(number),
+            number(l, ctx.report),
+            p.high.as_ref().and_then(|h| number(h, ctx.report)),
             l.unit.as_deref().or(p.unit.as_deref()),
         ),
         (None, None) => return,
@@ -222,7 +223,7 @@ fn when(time: &Time, repeat: &mut Map<String, Value>, ctx: &mut Context) {
         repeat.insert("when".into(), json!([code]));
     }
     if let Some(offset) = &time.offset {
-        match (offset.unit.as_deref(), number(offset)) {
+        match (offset.unit.as_deref(), number(offset, ctx.report)) {
             (Some("min"), Some(n)) if n.is_u64() => {
                 repeat.insert("offset".into(), Value::Number(n));
             }
@@ -743,6 +744,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "arbitrary_precision"))]
+    fn a_rounded_dosing_period_is_warned() {
+        let body = format!(
+            r#"<effectiveTime xsi:type="PIVL_TS"><period value="9007199254740993.0" unit="h"/></effectiveTime>{DRUG}"#
+        );
+        let (_, _, report) = run(&document("EVN", "", &body));
+        assert!(codes(&report).contains(&"decimal.rounded"));
+    }
+
+    #[test]
     fn repeat_number_is_a_count_for_orders_only() {
         let body = format!(r#"<repeatNumber value="3"/>{DRUG}"#);
         let (out, _, _) = run(&document("INT", "", &body));
@@ -775,17 +786,22 @@ mod tests {
     fn exact_decimals_are_kept() {
         let body = format!(r#"<doseQuantity value="0.50" unit="mg"/>{DRUG}"#);
         let (out, _, _) = run(&document("EVN", "", &body));
-        let text = serde_json::to_string(&out[0]).unwrap();
-        assert!(text.contains("0.50"));
+        let dose = &out[0]["dosageInstruction"][0]["doseAndRate"][0]["doseQuantity"]["value"];
+        assert_eq!(dose.to_string(), "0.50");
     }
 
     #[test]
     #[cfg(not(feature = "arbitrary_precision"))]
     fn decimal_doses_become_numbers() {
         let body = format!(r#"<doseQuantity value="0.50" unit="mg"/>{DRUG}"#);
-        let (out, _, _) = run(&document("EVN", "", &body));
-        let text = serde_json::to_string(&out[0]).unwrap();
-        assert!(text.contains(r#""value":0.5"#));
+        let (out, _, report) = run(&document("EVN", "", &body));
+        let dose = &out[0]["dosageInstruction"][0]["doseAndRate"][0]["doseQuantity"]["value"];
+        assert_eq!(dose.to_string(), "0.5");
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "decimal.precision.reduced"));
+        assert!(!report.issues.iter().any(|i| i.code == "decimal.rounded"));
     }
 
     #[test]
