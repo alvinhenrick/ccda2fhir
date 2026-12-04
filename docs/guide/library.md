@@ -66,8 +66,11 @@ let options = Options {
 ## Errors
 
 `ConvertError::Parse` means the input is too large, not UTF-8, not well-formed XML, has a `DOCTYPE`, or is not a
-C-CDA `ClinicalDocument`. Its message never includes document content. Data problems inside a valid document are not
-errors; they are report entries.
+C-CDA `ClinicalDocument`. Its message never includes document content. For XML that does not parse, it gives the
+parser's reason and position, such as `a closing tag doesn't match its element at 2:16`, without the names the parser
+can quote: a word written as markup inside text, as in `<word>`, is a name to the parser. `ParseError::Xml` holds the
+`roxmltree::Error`, with the full reason. Data problems inside a valid document are not errors; they are report
+entries.
 
 ## Determinism
 
