@@ -8,17 +8,11 @@
 use ccda_model::{Author, AuthorOrganization};
 use serde_json::{json, Map, Value};
 
+use crate::timestamp::time_key;
 use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
 
 const PARTICIPANT_TYPE_SYSTEM: &str =
     "http://terminology.hl7.org/CodeSystem/provenance-participant-type";
-
-/// A sortable key for an HL7 timestamp: its leading digits padded to 14. Offsets are ignored,
-/// which is accurate enough to order authors within one document.
-fn time_key(raw: &str) -> String {
-    let digits: String = raw.chars().take_while(char::is_ascii_digit).collect();
-    format!("{digits:0<14}")
-}
 
 /// The identity key of an author's identifiers or, failing that, name.
 fn person_key(author: &Author) -> Option<String> {
@@ -678,6 +672,21 @@ mod tests {
         assert_eq!(
             agents[0]["onBehalfOf"]["reference"],
             fhir_out::urn_for("doc", "Organization", "organization-1")
+        );
+    }
+
+    #[test]
+    fn authors_are_ordered_by_time_in_any_form() {
+        // Ordered by leading digits, the dashed time would sort as the start of 2020.
+        let authors = [
+            person("1111111112", "Later", Some("2020-06-01T09:00:00-05:00")),
+            person("2222222228", "Earlier", Some("20200301090000-0500")),
+        ];
+        let (resource, _, _) = run(&authors);
+        assert_eq!(resource["recordedDate"], "2020-03-01T09:00:00-05:00");
+        assert_eq!(
+            resource["recorder"]["reference"],
+            fhir_out::urn_for("doc", "Practitioner", "practitioner-1")
         );
     }
 
