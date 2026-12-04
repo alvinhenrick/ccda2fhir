@@ -75,10 +75,42 @@ fn is_nucc_grouping(code: &Code, terminology: &dyn Terminology) -> bool {
         && terminology.system_for_oid(oid) == "http://nucc.org/provider-taxonomy"
 }
 
+/// The display name that stands in for text when nothing in a coded value has a code: the
+/// value's own, else the first translation's. It counts only when the value, and the translation
+/// it is on, have no `nullFlavor` or one that says the value exists but is not in the code
+/// system (INV, OTH, UNC). The other flavors say there is no value to name.
+fn uncoded_display<'a>(code: &'a Code, report: &mut Report) -> Option<&'a str> {
+    let names_a_value =
+        |c: &Code| matches!(c.null_flavor.as_deref(), None | Some("INV" | "OTH" | "UNC"));
+    let displays: Vec<(&str, bool)> = std::iter::once(code)
+        .chain(code.translations.iter())
+        .filter_map(|c| {
+            let display = c.display_name.as_deref()?.trim();
+            (!display.is_empty()).then_some((display, names_a_value(code) && names_a_value(c)))
+        })
+        .collect();
+    let display = displays
+        .iter()
+        .find_map(|&(display, usable)| usable.then_some(display));
+    match display {
+        Some(_) => report.info(
+            "coding.display.text-only",
+            "a coded value has a display name but no code; the display name was kept as text and the code system left out",
+        ),
+        None if !displays.is_empty() => report.info(
+            "coding.null-flavor.display-dropped",
+            "a coded value has a display name but no code, and a nullFlavor that says it has no value; the display name was left out",
+        ),
+        None => {}
+    }
+    display
+}
+
 /// Map a coded value (and its translations) to a FHIR `CodeableConcept`.
 ///
-/// Returns `None` if there is no code, no translation with a code, and no text. A coded value
-/// with only a `nullFlavor` is the caller's to handle (a data-absent-reason on the element).
+/// Returns `None` if there is no code, no translation with a code, no text, and no display name
+/// that can stand in for text. A coded value with only a `nullFlavor` is the caller's to handle
+/// (a data-absent-reason on the element).
 pub fn map_codeable_concept(
     code: &Code,
     terminology: &dyn Terminology,
@@ -113,7 +145,10 @@ pub fn map_codeable_concept(
     }
 
     if codings.is_empty() && code.original_text.is_none() && grouping_text.is_none() {
-        return None;
+        // A display name with no code is not a valid coded value, but it is the document's name
+        // for the value.
+        let display = uncoded_display(code, report)?;
+        return Some(json!({ "text": display }));
     }
     let mut concept = Map::new();
     if !codings.is_empty() {
@@ -278,5 +313,91 @@ mod tests {
         };
         let v = map(&c).0.unwrap();
         assert_eq!(v["coding"][0]["system"], "http://snomed.info/sct");
+    }
+
+    /// A coded value with a display name but no code, as some senders write it.
+    fn uncoded(display: &str) -> Code {
+        Code {
+            code_system: Some("2.16.840.1.113883.6.96".into()),
+            display_name: Some(display.into()),
+            ..Code::default()
+        }
+    }
+
+    #[test]
+    fn a_display_name_without_a_code_becomes_the_text() {
+        let (v, r) = map(&uncoded(" Latex "));
+        assert_eq!(v.unwrap(), json!({ "text": "Latex" }));
+        assert_eq!(r.issues.len(), 1);
+        assert_eq!(r.issues[0].code, "coding.display.text-only");
+        assert_eq!(r.issues[0].severity, crate::Severity::Info);
+        assert!(!r.issues[0].message.contains("Latex"));
+
+        // A blank code is no code.
+        let mut c = uncoded("Latex");
+        c.code = Some(" ".into());
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
+    }
+
+    #[test]
+    fn an_empty_display_name_is_not_text() {
+        let (v, r) = map(&uncoded("  "));
+        assert_eq!(v, None);
+        assert!(r.issues.is_empty());
+    }
+
+    #[test]
+    fn a_translation_display_name_is_used_when_the_value_has_none() {
+        let c = Code {
+            null_flavor: Some("OTH".into()),
+            translations: vec![uncoded(""), uncoded("Latex"), uncoded("Rubber")],
+            ..Code::default()
+        };
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
+
+        let mut c = uncoded("Latex");
+        c.translations = vec![uncoded("Rubber")];
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
+    }
+
+    #[test]
+    fn original_text_wins_over_a_display_name() {
+        let mut c = uncoded("Latex");
+        c.original_text = Some("Latex gloves".into());
+        let (v, r) = map(&c);
+        assert_eq!(v.unwrap(), json!({ "text": "Latex gloves" }));
+        assert!(r.issues.is_empty());
+    }
+
+    #[test]
+    fn a_display_name_is_used_only_with_a_null_flavor_that_says_the_value_exists() {
+        for nf in ["OTH", "UNC", "INV"] {
+            let mut c = uncoded("Latex");
+            c.null_flavor = Some(nf.into());
+            assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }), "{nf}");
+        }
+        for nf in ["UNK", "NI", "ASKU", "NAV", "NASK", "MSK", "NA"] {
+            let mut c = uncoded("Unknown");
+            c.null_flavor = Some(nf.into());
+            let (v, r) = map(&c);
+            assert_eq!(v, None, "{nf}");
+            assert_eq!(r.issues.len(), 1, "{nf}");
+            assert_eq!(r.issues[0].code, "coding.null-flavor.display-dropped");
+            assert!(!r.issues[0].message.contains("Unknown"));
+        }
+        // The value's nullFlavor covers its translations, and a translation's covers itself.
+        let mut c = uncoded("Unknown");
+        c.null_flavor = Some("UNK".into());
+        c.translations = vec![uncoded("Latex")];
+        let (v, r) = map(&c);
+        assert_eq!(v, None);
+        assert_eq!(r.issues[0].code, "coding.null-flavor.display-dropped");
+        let mut unknown = uncoded("Unknown");
+        unknown.null_flavor = Some("UNK".into());
+        let c = Code {
+            translations: vec![unknown, uncoded("Latex")],
+            ..Code::default()
+        };
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
     }
 }
