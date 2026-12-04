@@ -71,16 +71,27 @@ pub struct Time {
     pub value: Option<String>,
     pub low: Option<TimePoint>,
     pub high: Option<TimePoint>,
+    /// `width`: how long the interval is. In a `phase`, how long each occurrence lasts.
+    pub width: Option<Quantity>,
+    /// `center`: the interval's midpoint, sent instead of its ends.
+    pub center: Option<TimePoint>,
     pub null_flavor: Option<String>,
     /// The local name of `xsi:type`, e.g. `IVL_TS`, `PIVL_TS`, `EIVL_TS`.
     pub xsi_type: Option<String>,
     /// `operator`: `A` means this time intersects (further restricts) the previous one.
     pub operator: Option<String>,
     pub period: Option<TimePeriod>,
+    /// `PIVL_TS` `phase`: where in each period it happens. Its `low` starts the first occurrence.
+    pub phase: Option<Box<Time>>,
+    /// `PIVL_TS` `institutionSpecified="true"`: the institution sets the times, so a period of 8
+    /// hours means three times a day rather than every 8 hours.
+    pub institution_specified: bool,
     /// `EIVL_TS` `event/@code` (for example `ACM`, `HS`).
     pub event: Option<String>,
-    /// `EIVL_TS` `offset`.
+    /// `EIVL_TS` `offset`: the quantity, or the `low` of a range.
     pub offset: Option<Quantity>,
+    /// The `high` of an `EIVL_TS` `offset` range.
+    pub offset_high: Option<Quantity>,
 }
 
 /// A value with a raw string and an optional `nullFlavor`.
@@ -214,14 +225,14 @@ pub(crate) fn parse_quantity(node: &Node) -> Quantity {
 }
 
 pub(crate) fn parse_time(node: &Node) -> Time {
-    let offset = child(node, "offset").map(|n| {
-        // An offset may be a single quantity or a range; a range contributes its low end.
-        child(&n, "low").map_or_else(|| parse_quantity(&n), |l| parse_quantity(&l))
-    });
+    // An offset may be a single quantity or a range.
+    let offset = child(node, "offset");
     Time {
         value: attr(node, "value"),
         low: child(node, "low").map(|n| time_point(&n)),
         high: child(node, "high").map(|n| time_point(&n)),
+        width: child(node, "width").map(|n| parse_quantity(&n)),
+        center: child(node, "center").map(|n| time_point(&n)),
         null_flavor: attr(node, "nullFlavor"),
         xsi_type: node
             .attribute((XSI_NS, "type"))
@@ -233,8 +244,14 @@ pub(crate) fn parse_time(node: &Node) -> Time {
             low: child(&p, "low").map(|n| parse_quantity(&n)),
             high: child(&p, "high").map(|n| parse_quantity(&n)),
         }),
+        phase: child(node, "phase").map(|n| Box::new(parse_time(&n))),
+        institution_specified: attr(node, "institutionSpecified").as_deref() == Some("true"),
         event: child(node, "event").and_then(|n| attr(&n, "code")),
-        offset,
+        offset: offset
+            .map(|n| child(&n, "low").map_or_else(|| parse_quantity(&n), |l| parse_quantity(&l))),
+        offset_high: offset
+            .and_then(|n| child(&n, "high"))
+            .map(|h| parse_quantity(&h)),
     }
 }
 

@@ -6,8 +6,9 @@
 use ccda_model::{Specimen, Statement};
 use serde_json::{json, Map, Value};
 
+use crate::interval::time_or_period;
 use crate::quantity::map_quantity;
-use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
+use crate::{map_codeable_concept, map_identifier, Context};
 
 const SPECIMEN_COLLECTION: &str = "17636008";
 /// Specimen Condition Observation, nested in the collection procedure.
@@ -125,13 +126,12 @@ fn register(s: &Specimen, collection: Option<&Statement>, ctx: &mut Context) -> 
         {
             coll.insert("bodySite".into(), site);
         }
-        let t = proc.effective_time.as_ref();
-        let value = t.and_then(|t| t.value.as_deref()).or_else(|| {
-            t.and_then(|t| t.low.as_ref())
-                .and_then(|p| p.value.as_deref())
-        });
-        if let Some(d) = value.and_then(|v| map_datetime(v, ctx.report)) {
-            coll.insert("collectedDateTime".into(), json!(d));
+        if let Some((suffix, collected)) = proc
+            .effective_time
+            .as_ref()
+            .and_then(|t| time_or_period(t, ctx.report))
+        {
+            coll.insert(format!("collected{suffix}"), collected);
         }
     }
     if !coll.is_empty() {

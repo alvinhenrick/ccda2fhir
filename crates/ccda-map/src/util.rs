@@ -1,6 +1,6 @@
 //! Small helpers shared by the resource mappers.
 
-use ccda_model::{Statement, TimePoint};
+use ccda_model::Statement;
 use serde_json::{json, Value};
 
 pub(crate) const LOINC: &str = "2.16.840.1.113883.6.1";
@@ -17,17 +17,6 @@ pub(crate) fn is_coded(statement: &Statement, code: &str, oid: &str) -> bool {
 /// A `CodeableConcept` with one coding.
 pub(crate) fn concept(system: &str, code: &str) -> Value {
     json!({ "coding": [{ "system": system, "code": code }] })
-}
-
-/// The start of an `effectiveTime`: `low`, or the point `value` when there is no interval.
-pub(crate) fn start_of(statement: &Statement) -> Option<TimePoint> {
-    let time = statement.effective_time.as_ref()?;
-    time.low.clone().or_else(|| {
-        time.value.clone().map(|value| TimePoint {
-            value: Some(value),
-            null_flavor: None,
-        })
-    })
 }
 
 /// Statements nested anywhere directly under `statement` (any link type).

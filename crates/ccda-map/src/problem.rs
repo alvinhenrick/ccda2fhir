@@ -8,6 +8,7 @@ use ccda_model::{ClinicalDocument, Section, Statement, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, RECORDER_FIELDS};
+use crate::interval::{ends_from_value, point_of};
 use crate::util::{concept, is_coded, LOINC, SNOMED};
 use crate::{
     data_absent_reason_extension, map_age, map_codeable_concept, map_datetime, map_identifier,
@@ -246,22 +247,10 @@ pub(crate) fn map_observation(
         resource.insert("identifier".into(), json!(identifiers));
     }
 
-    // Clinical status, adjusted if the problem has an end date (FHIR invariant con-4).
     let time = observation.effective_time.as_ref();
     let high = time.and_then(|t| t.high.as_ref());
-    let abated = high.is_some_and(|h| h.value.is_some() || h.null_flavor.as_deref() == Some("UNK"));
+    // Adjusted below if the problem has an end date.
     let mut status = clinical_status(observation, concern, ctx);
-    if abated && matches!(status, "active" | "recurrence" | "relapse") {
-        ctx.report.warn(
-            "condition.status.adjusted-for-abatement",
-            "a problem has an end date but an active status; clinicalStatus was set to inactive",
-        );
-        status = "inactive";
-    }
-    resource.insert(
-        "clinicalStatus".into(),
-        concept(CLINICAL_STATUS_SYSTEM, status),
-    );
 
     if observation.negation_ind {
         ctx.report.info(
@@ -302,39 +291,46 @@ pub(crate) fn map_observation(
         ),
     }
 
-    // Onset and abatement.
-    let onset = time.and_then(|t| {
-        t.low.clone().or_else(|| {
-            t.value.clone().map(|value| ccda_model::TimePoint {
-                value: Some(value),
-                null_flavor: None,
-            })
-        })
+    // Onset and abatement: the interval's ends (one may come from its width), with a point value
+    // as the onset.
+    let (onset, end) = time.map_or((None, None), |t| {
+        ends_from_value(t, map_datetime, ctx.report)
     });
+    let low = time.and_then(|t| t.low.as_ref());
     let mut has_onset_date = false;
-    if let Some(point) = onset {
-        if let Some(raw) = point.value.as_deref() {
-            if let Some(date) = map_datetime(raw, ctx.report) {
-                resource.insert("onsetDateTime".into(), json!(date));
-                has_onset_date = true;
-            }
-        } else if let Some(nf) = point.null_flavor.as_deref() {
-            let ext = data_absent_reason_extension(nf, ctx.report);
-            resource.insert("_onsetDateTime".into(), json!({ "extension": [ext] }));
-            has_onset_date = true;
-        }
+    if let Some(date) = onset {
+        resource.insert("onsetDateTime".into(), json!(date));
+        has_onset_date = true;
+    } else if let Some(nf) = low
+        .filter(|l| l.value.is_none())
+        .and_then(|l| l.null_flavor.as_deref())
+    {
+        let ext = data_absent_reason_extension(nf, ctx.report);
+        resource.insert("_onsetDateTime".into(), json!({ "extension": [ext] }));
+        has_onset_date = true;
     }
-    if let Some(point) = high {
-        if let Some(raw) = point.value.as_deref() {
-            if let Some(date) = map_datetime(raw, ctx.report) {
-                resource.insert("abatementDateTime".into(), json!(date));
-            }
-        } else if point.null_flavor.as_deref() == Some("UNK") {
-            // The IG: UNK on `high` is how C-CDA says "resolved, date unknown".
-            let ext = data_absent_reason_extension("UNK", ctx.report);
-            resource.insert("_abatementDateTime".into(), json!({ "extension": [ext] }));
-        }
+    let abated = end.is_some()
+        || high.is_some_and(|h| h.value.is_some() || h.null_flavor.as_deref() == Some("UNK"));
+    if let Some(date) = end {
+        resource.insert("abatementDateTime".into(), json!(date));
+    } else if high.is_some_and(|h| h.value.is_none() && h.null_flavor.as_deref() == Some("UNK")) {
+        // The IG: UNK on `high` is how C-CDA says "resolved, date unknown".
+        let ext = data_absent_reason_extension("UNK", ctx.report);
+        resource.insert("_abatementDateTime".into(), json!({ "extension": [ext] }));
     }
+
+    // FHIR con-4: a problem with an end date is not active.
+    if abated && matches!(status, "active" | "recurrence" | "relapse") {
+        ctx.report.warn(
+            "condition.status.adjusted-for-abatement",
+            "a problem has an end date but an active status; clinicalStatus was set to inactive",
+        );
+        status = "inactive";
+    }
+    resource.insert(
+        "clinicalStatus".into(),
+        concept(CLINICAL_STATUS_SYSTEM, status),
+    );
 
     // Age at onset (Age Observation, SNOMED 445518008). Only one onset[x] may be present.
     if let Some(age) = observation
@@ -362,11 +358,10 @@ pub(crate) fn map_observation(
         .map(|r| &r.statement)
         .find(|s| is_coded(s, "77975-1", LOINC))
     {
-        let raw = diagnosis.effective_time.as_ref().and_then(|t| {
-            t.value
-                .as_deref()
-                .or_else(|| t.low.as_ref().and_then(|l| l.value.as_deref()))
-        });
+        let raw = diagnosis
+            .effective_time
+            .as_ref()
+            .and_then(|t| point_of(t, ctx.report));
         if let Some(date) = raw.and_then(|r| map_datetime(r, ctx.report)) {
             resource.insert(
                 "extension".into(),
@@ -605,6 +600,28 @@ mod tests {
             ),
         );
         let (conditions, report) = run(&xml);
+        assert_eq!(
+            conditions[0]["clinicalStatus"]["coding"][0]["code"],
+            "inactive"
+        );
+        assert_eq!(codes(&report), ["condition.status.adjusted-for-abatement"]);
+    }
+
+    #[test]
+    fn a_width_gives_the_abatement_date() {
+        let xml = document(
+            "11450-4",
+            r#"<statusCode code="active"/>"#,
+            &observation(
+                "",
+                r#"<effectiveTime><low value="20240101"/><width value="2" unit="wk"/></effectiveTime>"#,
+                hypertension(),
+                "",
+            ),
+        );
+        let (conditions, report) = run(&xml);
+        assert_eq!(conditions[0]["onsetDateTime"], "2024-01-01");
+        assert_eq!(conditions[0]["abatementDateTime"], "2024-01-15");
         assert_eq!(
             conditions[0]["clinicalStatus"]["coding"][0]["code"],
             "inactive"

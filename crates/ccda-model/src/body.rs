@@ -74,12 +74,12 @@ pub struct AuthorOrganization {
     pub addresses: Vec<Address>,
 }
 
-/// Who acted on a statement: an `author` (when `time` is the authoring time) or a `performer`
-/// (`assignedEntity`; `time` is the start of `performer/time`, if any).
+/// Who acted on a statement: an `author` or a `performer` (`assignedEntity`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Author {
-    /// `author/time`, raw HL7 timestamp.
-    pub time: Option<String>,
+    /// `time`: when an author wrote or a header party signed or entered the document (one
+    /// point, though senders write intervals), or when a performer or participant took part.
+    pub time: Option<Time>,
     /// `assignedAuthor/id`
     pub ids: Vec<Identifier>,
     /// `assignedAuthor/code` (role or specialty)
@@ -120,10 +120,10 @@ pub struct RelatedDocument {
 /// A header party: `legalAuthenticator`, `authenticator`, `dataEnterer`, `informant` or
 /// `participant`, whichever of `assignedEntity`, `relatedEntity` or `associatedEntity` it has.
 pub(crate) fn parse_header_party(node: &Node, narrative: &Narrative) -> Author {
-    let time = child(node, "time").and_then(|n| attr(&n, "value"));
     let entity = ["assignedEntity", "relatedEntity", "associatedEntity"]
         .iter()
         .find_map(|n| child(node, n));
+    let time = child(node, "time").map(|n| parse_time(&n));
     let mut a = parse_agent(entity, time, narrative);
     a.is_related_person = child(node, "assignedEntity").is_none() && entity.is_some();
     a.type_code = attr(node, "typeCode");
@@ -244,10 +244,8 @@ pub struct Participant {
     pub addresses: Vec<Address>,
     /// `participantRole/telecom`
     pub telecoms: Vec<Telecom>,
-    /// `participant/time`: its `@value`, else the start of its interval (raw HL7 timestamp).
-    pub time: Option<String>,
-    /// The end of `participant/time` (`high`), raw HL7 timestamp.
-    pub time_high: Option<String>,
+    /// `participant/time`: a point (`value`) or an interval.
+    pub time: Option<Time>,
 }
 
 /// A `specimen` of a result: `specimenRole` and its `specimenPlayingEntity`.
@@ -415,12 +413,20 @@ fn narrative_of(section: &Node) -> Narrative {
 }
 
 pub(crate) fn parse_author(node: &Node, narrative: &Narrative) -> Author {
-    let time = child(node, "time").and_then(|n| attr(&n, "value"));
+    let time = child(node, "time").map(|n| parse_time(&n));
     parse_agent(child(node, "assignedAuthor"), time, narrative)
 }
 
+/// A `performer`: its `assignedEntity`, its function, and the time it took part.
+fn parse_performer(node: &Node, narrative: &Narrative) -> Author {
+    let time = child(node, "time").map(|n| parse_time(&n));
+    let mut a = parse_agent(child(node, "assignedEntity"), time, narrative);
+    a.function_code = child(node, "functionCode").map(|f| parse_code(&f, narrative));
+    a
+}
+
 /// An `assignedAuthor` or `assignedEntity`: ids, role, person name, device, organization.
-fn parse_agent(assigned: Option<Node>, time: Option<String>, narrative: &Narrative) -> Author {
+fn parse_agent(assigned: Option<Node>, time: Option<Time>, narrative: &Narrative) -> Author {
     let person = assigned.and_then(|a| {
         ["assignedPerson", "associatedPerson", "relatedPerson"]
             .iter()
@@ -547,12 +553,7 @@ fn parse_participant(node: &Node, narrative: &Narrative) -> Participant {
             .flat_map(|r| children(r, "telecom"))
             .map(|n| crate::header::parse_telecom(&n))
             .collect(),
-        time: child(node, "time").and_then(|n| {
-            attr(&n, "value").or_else(|| child(&n, "low").and_then(|l| attr(&l, "value")))
-        }),
-        time_high: child(node, "time")
-            .and_then(|n| child(&n, "high"))
-            .and_then(|h| attr(&h, "value")),
+        time: child(node, "time").map(|n| parse_time(&n)),
     }
 }
 
@@ -600,13 +601,10 @@ pub(crate) fn parse_service_event(node: &Node, narrative: &Narrative) -> Service
         effective_time: child(node, "effectiveTime").map(|n| parse_time(&n)),
         performers: children(node, "performer")
             .map(|n| {
-                let time = child(&n, "time").and_then(|t| {
-                    attr(&t, "value").or_else(|| child(&t, "low").and_then(|l| attr(&l, "value")))
-                });
-                let mut agent = parse_agent(child(&n, "assignedEntity"), time, narrative);
+                let mut agent = parse_performer(&n, narrative);
                 // The performer's function (PCP, ...) is more specific than the entity's code.
-                if let Some(f) = child(&n, "functionCode") {
-                    agent.role_code = Some(parse_code(&f, narrative));
+                if let Some(f) = agent.function_code.take() {
+                    agent.role_code = Some(f);
                 }
                 agent
             })
@@ -624,9 +622,7 @@ pub(crate) fn parse_encompassing_encounter(
     s.mood_code.get_or_insert_with(|| "EVN".to_owned());
     s.performers = children(node, "encounterParticipant")
         .map(|n| {
-            let time = child(&n, "time").and_then(|t| {
-                attr(&t, "value").or_else(|| child(&t, "low").and_then(|l| attr(&l, "value")))
-            });
+            let time = child(&n, "time").map(|t| parse_time(&t));
             parse_agent(child(&n, "assignedEntity"), time, narrative)
         })
         .collect();
@@ -739,14 +735,7 @@ fn parse_statement_as(
             .map(|n| parse_value(&n, narrative))
             .collect(),
         performers: children(node, "performer")
-            .map(|n| {
-                let time = child(&n, "time").and_then(|t| {
-                    attr(&t, "value").or_else(|| child(&t, "low").and_then(|l| attr(&l, "value")))
-                });
-                let mut a = parse_agent(child(&n, "assignedEntity"), time, narrative);
-                a.function_code = child(&n, "functionCode").map(|f| parse_code(&f, narrative));
-                a
-            })
+            .map(|n| parse_performer(&n, narrative))
             .collect(),
         repeat_number: child(node, "repeatNumber").and_then(|n| attr(&n, "value")),
         route_code: child(node, "routeCode").map(|n| parse_code(&n, narrative)),

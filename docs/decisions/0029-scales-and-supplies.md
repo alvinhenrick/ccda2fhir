@@ -13,3 +13,5 @@ Status: accepted. Found by running HL7's CDA-Examples through the converter.
   (ADR 0018 family). The supply itself now becomes a `DeviceUseStatement` (status from `statusCode`, `timingPeriod` from
   the effective time; an unknown end is left out). A missing UDI on a supply is not a warning, since such devices do not
   need one.
+
+Since ADR 0079 a supply's point time is `timingDateTime`.

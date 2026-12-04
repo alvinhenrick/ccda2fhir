@@ -2,9 +2,9 @@
 
 use roxmltree::Node;
 
-use crate::types::{identifiers, parse_code, Narrative};
+use crate::types::{identifiers, parse_code, parse_time, Narrative};
 use crate::xml::{attr, child, children, path, text_of};
-use crate::{AuthorOrganization, Code, Identifier};
+use crate::{AuthorOrganization, Code, Identifier, Time};
 
 /// A person name (`name`) with its parts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -15,9 +15,8 @@ pub struct PersonName {
     pub given: Vec<String>,
     pub family: Option<String>,
     pub suffix: Vec<String>,
-    /// `validTime` of the name, raw HL7 timestamps.
-    pub valid_from: Option<String>,
-    pub valid_to: Option<String>,
+    /// `validTime` of the name.
+    pub valid_time: Option<Time>,
 }
 
 /// An address (`addr`).
@@ -29,9 +28,8 @@ pub struct Address {
     pub state: Option<String>,
     pub postal_code: Option<String>,
     pub country: Option<String>,
-    /// `useablePeriod` low and high, raw HL7 timestamps.
-    pub period_low: Option<String>,
-    pub period_high: Option<String>,
+    /// `useablePeriod` of the address.
+    pub useable_period: Option<Time>,
 }
 
 /// A telecom (`telecom`): `tel:`, `mailto:`, `fax:` or a URL.
@@ -39,6 +37,8 @@ pub struct Address {
 pub struct Telecom {
     pub use_code: Option<String>,
     pub value: Option<String>,
+    /// `useablePeriod` of the telecom.
+    pub useable_period: Option<Time>,
 }
 
 /// `languageCommunication`.
@@ -100,12 +100,7 @@ pub(crate) fn parse_name(node: &Node) -> PersonName {
         given: texts("given"),
         family: child(node, "family").and_then(|n| text_of(&n)),
         suffix: texts("suffix"),
-        valid_from: child(node, "validTime")
-            .and_then(|v| child(&v, "low"))
-            .and_then(|n| attr(&n, "value")),
-        valid_to: child(node, "validTime")
-            .and_then(|v| child(&v, "high"))
-            .and_then(|n| attr(&n, "value")),
+        valid_time: child(node, "validTime").map(|n| parse_time(&n)),
     }
 }
 
@@ -120,12 +115,7 @@ pub(crate) fn parse_address(node: &Node) -> Address {
         state: text("state"),
         postal_code: text("postalCode"),
         country: text("country"),
-        period_low: child(node, "useablePeriod")
-            .and_then(|v| child(&v, "low"))
-            .and_then(|n| attr(&n, "value")),
-        period_high: child(node, "useablePeriod")
-            .and_then(|v| child(&v, "high"))
-            .and_then(|n| attr(&n, "value")),
+        useable_period: child(node, "useablePeriod").map(|n| parse_time(&n)),
     }
 }
 
@@ -133,6 +123,7 @@ pub(crate) fn parse_telecom(node: &Node) -> Telecom {
     Telecom {
         use_code: attr(node, "use"),
         value: attr(node, "value"),
+        useable_period: child(node, "useablePeriod").map(|n| parse_time(&n)),
     }
 }
 

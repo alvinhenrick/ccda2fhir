@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use crate::author::{
     register_author_agent, register_organization, register_practitioner, register_related_person,
 };
+use crate::interval::{as_period, is_after, omit_participation_time, point_of};
 use crate::util::narrative_div;
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
@@ -56,11 +57,19 @@ fn keys(identifiers: &Value) -> Vec<String> {
 ///
 /// Missing author or date is marked absent (reported); the Composition is still built.
 pub fn map_composition(doc: &ClinicalDocument, ctx: &mut Context, resources: &[Value]) -> Value {
-    let authors: Vec<String> = doc
-        .authors
-        .iter()
-        .filter_map(|a| register_author_agent(a, ctx))
-        .collect();
+    let mut authors: Vec<String> = Vec::new();
+    let mut times = Vec::new();
+    for a in &doc.authors {
+        if let Some(reference) = register_author_agent(a, ctx) {
+            authors.push(reference);
+            let at = a
+                .time
+                .as_ref()
+                .and_then(|t| point_of(t, ctx.report))
+                .and_then(|t| map_datetime(t, ctx.report));
+            times.push((a.time.as_ref(), at));
+        }
+    }
     // A required element that the document lacks is marked absent, not invented (and the rest of
     // the document is still converted).
     if authors.is_empty() {
@@ -78,6 +87,15 @@ pub fn map_composition(doc: &ClinicalDocument, ctx: &mut Context, resources: &[V
             "composition.date.missing",
             "the document has no usable effectiveTime; date was marked absent",
         );
+    }
+    // `author` has no time. `date`, the document's, holds an author's time that matches it to the
+    // precision both have.
+    for (time, at) in times {
+        let differs = at.is_some_and(|at| {
+            date.as_deref()
+                .is_none_or(|d| is_after(&at, d) || is_after(d, &at))
+        });
+        omit_participation_time(time.filter(|_| differs), ctx.report);
     }
 
     // Which resources carry which identifier.
@@ -244,7 +262,12 @@ fn attesters(doc: &ClinicalDocument, ctx: &mut Context) -> Vec<Value> {
         };
         let mut attester = Map::new();
         attester.insert("mode".into(), json!(mode));
-        if let Some(t) = a.time.as_deref().and_then(|t| map_datetime(t, ctx.report)) {
+        if let Some(t) = a
+            .time
+            .as_ref()
+            .and_then(|t| point_of(t, ctx.report))
+            .and_then(|t| map_datetime(t, ctx.report))
+        {
             attester.insert("time".into(), json!(t));
         }
         attester.insert("party".into(), json!({ "reference": party }));
@@ -291,6 +314,8 @@ fn header_provenance(doc: &ClinicalDocument, target: &str, date: &str, ctx: &mut
             register_author_agent(a, ctx)
         };
         if let Some(who) = who {
+            // Provenance.agent has no time; `recorded` is the document's.
+            omit_participation_time(a.time.as_ref(), ctx.report);
             agents.push(json!({
                 "type": { "coding": [{
                     "system": "http://terminology.hl7.org/CodeSystem/provenance-participant-type",
@@ -332,31 +357,20 @@ fn event(e: &ccda_model::ServiceEvent, ctx: &mut Context) -> Option<Value> {
     {
         out.insert("code".into(), json!([code]));
     }
-    if let Some(t) = &e.effective_time {
-        let mut period = Map::new();
-        let start = t
-            .value
-            .as_deref()
-            .or_else(|| t.low.as_ref().and_then(|l| l.value.as_deref()));
-        let end = t
-            .value
-            .as_deref()
-            .or_else(|| t.high.as_ref().and_then(|h| h.value.as_deref()));
-        for (key, raw) in [("start", start), ("end", end)] {
-            if let Some(d) = raw.and_then(|raw| map_datetime(raw, ctx.report)) {
-                period.insert(key.into(), json!(d));
-            }
-        }
-        if !period.is_empty() {
-            out.insert("period".into(), Value::Object(period));
+    if let Some(period) = e
+        .effective_time
+        .as_ref()
+        .and_then(|t| as_period(t, map_datetime, ctx.report))
+    {
+        out.insert("period".into(), period);
+    }
+    let mut detail: Vec<Value> = Vec::new();
+    for p in &e.performers {
+        if let Some(r) = register_practitioner(p, ctx) {
+            omit_participation_time(p.time.as_ref(), ctx.report);
+            detail.push(json!({ "reference": r }));
         }
     }
-    let detail: Vec<Value> = e
-        .performers
-        .iter()
-        .filter_map(|p| register_practitioner(p, ctx))
-        .map(|r| json!({ "reference": r }))
-        .collect();
     if !detail.is_empty() {
         out.insert("detail".into(), json!(detail));
     }
@@ -555,6 +569,32 @@ mod tests {
         assert_eq!(c["event"][0]["period"]["start"], "2024-01-01");
         assert_eq!(c["event"][0]["period"]["end"], "2024-12-31");
         assert!(c["event"][0]["detail"][0]["reference"].is_string());
+    }
+
+    #[test]
+    fn times_of_an_enterer_and_an_event_performer_are_reported() {
+        let person = r#"<assignedEntity><id root="2.16.840.1.113883.4.6" extension="1234567893"/>
+                  <assignedPerson><name><given>Pat</given><family>Doe</family></name></assignedPerson>
+                </assignedEntity>"#;
+        let xml = DOC.replace(
+            "<custodian>",
+            &format!(r#"<dataEnterer><time value="20250102110000-0500"/>{person}</dataEnterer><custodian>"#),
+        );
+        let xml = xml.replace(
+            "<component><structuredBody>",
+            &format!(
+                r#"<documentationOf><serviceEvent classCode="PCPR">
+              <performer typeCode="PRF"><time><low value="20240101"/></time>{person}</performer>
+            </serviceEvent></documentationOf><component><structuredBody>"#
+            ),
+        );
+        let (_, report) = run(&xml, &[]);
+        let reported = report
+            .issues
+            .iter()
+            .filter(|i| i.code == "participant.time.unsupported")
+            .count();
+        assert_eq!(reported, 2);
     }
 
     #[test]
