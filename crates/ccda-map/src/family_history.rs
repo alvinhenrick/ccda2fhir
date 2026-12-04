@@ -7,6 +7,7 @@ use ccda_model::{ClinicalDocument, Link, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, AuthorFields};
+use crate::interval::{as_period, has_time};
 use crate::util::nested;
 use crate::{map_age, map_codeable_concept, map_datetime, map_identifier, Context};
 
@@ -183,6 +184,12 @@ fn map_condition(
             .or_else(|| value.code.clone())
             .unwrap_or_default();
         notes.push(json!({ "text": format!("Does not have: {label}") }));
+        if o.effective_time.as_ref().is_some_and(has_time) {
+            ctx.report.warn(
+                "familyhistory.onset.time-omitted",
+                "the time of a condition a relative is stated not to have was omitted; the note has no place for it",
+            );
+        }
         return;
     }
     let mut c = Map::new();
@@ -198,5 +205,66 @@ fn map_condition(
             c.insert("contributedToDeath".into(), json!(true));
         }
     }
+    // `onset[x]` holds one value: the onset age when there is one, else the time as a Period.
+    if let Some(t) = &o.effective_time {
+        if c.contains_key("onsetAge") {
+            if has_time(t) {
+                ctx.report.warn(
+                    "familyhistory.onset.time-omitted",
+                    "a relative's condition has an onset age and a time; onset holds one value, so the time was omitted",
+                );
+            }
+        } else if let Some(p) = as_period(t, map_datetime, ctx.report) {
+            c.insert("onsetPeriod".into(), p);
+        }
+    }
     conditions.push(Value::Object(c));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Report;
+    use ccda_terminology::BuiltinTerminology;
+
+    #[test]
+    fn a_condition_time_is_the_onset_period_unless_an_age_is_given() {
+        let condition = |body: &str| {
+            let xml = format!(
+                r#"<ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<component><structuredBody><component><section><entry><organizer classCode="CLUSTER" moodCode="EVN">
+  <templateId root="2.16.840.1.113883.10.20.22.4.45"/>
+  <component><observation classCode="OBS" moodCode="EVN">
+    <templateId root="2.16.840.1.113883.10.20.22.4.46"/>
+    <code code="64572001" codeSystem="2.16.840.1.113883.6.96"/>
+    <value xsi:type="CD" code="195967001" codeSystem="2.16.840.1.113883.6.96"/>
+    {body}
+  </observation></component>
+</organizer></entry></section></component></structuredBody></component></ClinicalDocument>"#
+            );
+            let doc = ccda_model::parse(xml.as_bytes()).unwrap();
+            let mut report = Report::default();
+            let mut ctx = Context::new(&BuiltinTerminology, &mut report, "doc");
+            let c = map_family_history(&doc, &mut ctx)[0]["condition"][0].clone();
+            (c, report)
+        };
+        let (c, _) =
+            condition(r#"<effectiveTime><low value="1990"/><high value="1995"/></effectiveTime>"#);
+        assert_eq!(c["onsetPeriod"], json!({ "start": "1990", "end": "1995" }));
+        let (c, _) = condition(r#"<effectiveTime value="1990"/>"#);
+        assert_eq!(c["onsetPeriod"], json!({ "start": "1990", "end": "1990" }));
+        let (c, report) = condition(
+            r#"<effectiveTime value="1990"/><entryRelationship typeCode="SUBJ" inversionInd="true"><observation classCode="OBS" moodCode="EVN">
+  <templateId root="2.16.840.1.113883.10.20.22.4.31"/>
+  <code code="445518008" codeSystem="2.16.840.1.113883.6.96"/>
+  <value xsi:type="PQ" value="40" unit="a"/>
+</observation></entryRelationship>"#,
+        );
+        assert!(c.get("onsetPeriod").is_none());
+        assert!(c.get("onsetAge").is_some());
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "familyhistory.onset.time-omitted"));
+    }
 }

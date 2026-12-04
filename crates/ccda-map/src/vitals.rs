@@ -263,7 +263,7 @@ fn panel(org: &Statement, members: &[Value], ctx: &mut Context) -> Value {
     // The organizer's time; if missing, the span of its members' times.
     crate::observation::insert_effective(&mut r, org, ctx);
     if !r.contains_key("effectiveDateTime") && !r.contains_key("effectivePeriod") {
-        crate::observation::insert_span(&mut r, members);
+        crate::observation::insert_span(&mut r, members, ctx.report);
     }
 
     let refs: Vec<Value> = members

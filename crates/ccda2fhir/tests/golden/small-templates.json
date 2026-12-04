@@ -256,6 +256,9 @@
               "entry": [
                 {
                   "reference": "urn:uuid:553f3129-c74f-555e-ac84-268e223ad86f"
+                },
+                {
+                  "reference": "urn:uuid:6d0c67ba-8602-5103-8617-529bf83f8b9d"
                 }
               ],
               "text": {
@@ -401,6 +404,11 @@
               "reference": {
                 "reference": "urn:uuid:553f3129-c74f-555e-ac84-268e223ad86f"
               }
+            },
+            {
+              "reference": {
+                "reference": "urn:uuid:6d0c67ba-8602-5103-8617-529bf83f8b9d"
+              }
             }
           ],
           "category": [
@@ -463,6 +471,58 @@
             }
           ],
           "start": "2025-03-01T10:15:00-05:00",
+          "status": "booked",
+          "text": {
+            "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>Appointment</p><table><tr><td>status</td><td>booked</td></tr></table></div>",
+            "status": "generated"
+          }
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:6d0c67ba-8602-5103-8617-529bf83f8b9d",
+        "resource": {
+          "_end": {
+            "extension": [
+              {
+                "url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason",
+                "valueCode": "unknown"
+              }
+            ]
+          },
+          "_start": {
+            "extension": [
+              {
+                "url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason",
+                "valueCode": "unknown"
+              }
+            ]
+          },
+          "id": "appointment-2",
+          "identifier": [
+            {
+              "system": "urn:oid:1.3.6.1.4.1.22812.3.3",
+              "value": "APPT-2"
+            }
+          ],
+          "participant": [
+            {
+              "actor": {
+                "reference": "urn:uuid:b4094846-ebde-579c-bfca-db47ec349e87"
+              },
+              "status": "accepted"
+            }
+          ],
+          "resourceType": "Appointment",
+          "serviceType": [
+            {
+              "coding": [
+                {
+                  "code": "99213",
+                  "system": "http://www.ama-assn.org/go/cpt"
+                }
+              ]
+            }
+          ],
           "status": "booked",
           "text": {
             "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>Appointment</p><table><tr><td>status</td><td>booked</td></tr></table></div>",
@@ -698,6 +758,9 @@
               "reference": "urn:uuid:553f3129-c74f-555e-ac84-268e223ad86f"
             },
             {
+              "reference": "urn:uuid:6d0c67ba-8602-5103-8617-529bf83f8b9d"
+            },
+            {
               "reference": "urn:uuid:d1e80e13-e905-563c-a6bd-a5d936fca0b1"
             },
             {
@@ -721,6 +784,10 @@
     },
     {
       "code": "careplan.status.assumed",
+      "severity": "info"
+    },
+    {
+      "code": "appointment.time.absent",
       "severity": "info"
     },
     {

@@ -7,6 +7,7 @@ use ccda_model::{ClinicalDocument, Participant, Statement};
 use serde_json::{json, Map, Value};
 
 use crate::author::register_organization;
+use crate::interval::{ends_from_value, has_time, omit_participation_time, period};
 use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
 
 const POLICY_ACTIVITY: &str = "2.16.840.1.113883.10.20.22.4.61";
@@ -65,7 +66,7 @@ pub(crate) fn related_person(
     let name = p
         .person_name
         .as_ref()
-        .and_then(crate::patient::human_name)?;
+        .and_then(|n| crate::patient::human_name(n, ctx.report))?;
     let id = ctx.next_id("relatedperson");
     let mut r = Map::new();
     r.insert("resourceType".into(), json!("RelatedPerson"));
@@ -87,7 +88,7 @@ pub(crate) fn related_person(
     let telecoms: Vec<Value> = p
         .telecoms
         .iter()
-        .filter_map(crate::patient::telecom)
+        .filter_map(|t| crate::patient::telecom(t, ctx.report))
         .collect();
     if !telecoms.is_empty() {
         r.insert("telecom".into(), json!(telecoms));
@@ -95,7 +96,7 @@ pub(crate) fn related_person(
     let addresses: Vec<Value> = p
         .addresses
         .iter()
-        .filter_map(crate::patient::address)
+        .filter_map(|a| crate::patient::address(a, ctx.report))
         .collect();
     if !addresses.is_empty() {
         r.insert("address".into(), json!(addresses));
@@ -189,34 +190,20 @@ fn map_policy(s: &Statement, ctx: &mut Context) -> Value {
         }
     }
 
-    // The policy's own interval, else the covered party's `time`.
-    let (member_low, member_high) = covered
-        .map(|p| (p.time.as_deref(), p.time_high.as_deref()))
-        .unwrap_or_default();
-    let own = s.effective_time.as_ref().map(|t| {
-        (
-            t.low
-                .as_ref()
-                .and_then(|p| p.value.as_deref())
-                .or(t.value.as_deref()),
-            t.high.as_ref().and_then(|p| p.value.as_deref()),
-        )
-    });
-    let span = match own {
-        Some((None, None)) | None => (member_low, member_high),
-        Some(own) => own,
+    // The policy's own interval, else the covered party's `time`. A point is the start. The
+    // holder's time has no place.
+    omit_participation_time(holder.and_then(|h| h.time.as_ref()), ctx.report);
+    let time = match s.effective_time.as_ref().filter(|t| has_time(t)) {
+        Some(t) => {
+            omit_participation_time(covered.and_then(|p| p.time.as_ref()), ctx.report);
+            Some(t)
+        }
+        None => covered.and_then(|p| p.time.as_ref()),
     };
-    {
-        let (low, high) = span;
-        let mut p = Map::new();
-        if let Some(d) = low.and_then(|v| map_datetime(v, ctx.report)) {
-            p.insert("start".into(), json!(d));
-        }
-        if let Some(d) = high.and_then(|v| map_datetime(v, ctx.report)) {
-            p.insert("end".into(), json!(d));
-        }
-        if !p.is_empty() {
-            r.insert("period".into(), Value::Object(p));
+    if let Some(t) = time {
+        let (start, end) = ends_from_value(t, map_datetime, ctx.report);
+        if let Some(p) = period(start, end, ctx.report) {
+            r.insert("period".into(), p);
         }
     }
 
@@ -284,10 +271,12 @@ fn map_policy(s: &Statement, ctx: &mut Context) -> Value {
             )
         })
         .find_map(|p| {
-            p.organization
+            let reference = p
+                .organization
                 .as_ref()
-                .and_then(|o| register_organization(o, ctx))
-                .map(|reference| json!({ "reference": reference }))
+                .and_then(|o| register_organization(o, ctx))?;
+            omit_participation_time(p.time.as_ref(), ctx.report);
+            Some(json!({ "reference": reference }))
         });
     match payor {
         Some(p) => {
@@ -406,6 +395,34 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.code == "coverage.authorization.unsupported"));
+    }
+
+    #[test]
+    fn party_times_the_coverage_cannot_hold_are_reported() {
+        let timed = FULL
+            .replace(
+                r#"<templateId root="2.16.840.1.113883.10.20.22.4.87"/>"#,
+                r#"<templateId root="2.16.840.1.113883.10.20.22.4.87"/><time value="20240101"/>"#,
+            )
+            .replace(
+                r#"<participant typeCode="HLD">"#,
+                r#"<participant typeCode="HLD"><time><low value="20240101"/></time>"#,
+            );
+        let (_, report) = run(&format!(
+            r#"<effectiveTime><low value="20240301"/></effectiveTime>{timed}"#
+        ));
+        // The payer's, the holder's and the covered party's: the policy's own time is the period.
+        let reported = report
+            .issues
+            .iter()
+            .filter(|i| i.code == "participant.time.unsupported")
+            .count();
+        assert_eq!(reported, 3);
+        let (_, report) = run(FULL);
+        assert!(!report
+            .issues
+            .iter()
+            .any(|i| i.code == "participant.time.unsupported"));
     }
 
     #[test]

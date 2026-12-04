@@ -9,7 +9,8 @@ use ccda_model::{ClinicalDocument, Statement, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, RECORDER_FIELDS};
-use crate::util::{concept, is_coded, nested, start_of, LOINC, SNOMED};
+use crate::interval::{ends_from_value, omit_participation_time, point_of};
+use crate::util::{concept, is_coded, nested, LOINC, SNOMED};
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
 };
@@ -156,12 +157,12 @@ fn clinical_status(
     }
 }
 
-/// The substance (`participant/participantRole/playingEntity/code`).
-fn substance(observation: &Statement) -> Option<&ccda_model::Code> {
+/// The participant that names the substance (`participantRole/playingEntity/code`).
+fn substance(observation: &Statement) -> Option<&ccda_model::Participant> {
     observation
         .participants
         .iter()
-        .find_map(|p| p.playing_entity_code.as_ref())
+        .find(|p| p.playing_entity_code.is_some())
 }
 
 fn map_code(
@@ -170,7 +171,9 @@ fn map_code(
     resource: &mut Map<String, Value>,
     ctx: &mut Context,
 ) {
-    let substance = substance(observation);
+    let participant = substance(observation);
+    omit_participation_time(participant.and_then(|p| p.time.as_ref()), ctx.report);
+    let substance = participant.and_then(|p| p.playing_entity_code.as_ref());
     let concept_of = |code: &ccda_model::Code, ctx: &mut Context| {
         map_codeable_concept(code, ctx.terminology, ctx.report)
     };
@@ -281,10 +284,13 @@ fn map_reactions(observation: &Statement, ctx: &mut Context) -> Vec<Value> {
             );
             continue;
         }
-        if let Some(raw) = start_of(reaction).and_then(|p| p.value) {
-            if let Some(onset) = map_datetime(&raw, ctx.report) {
-                out.insert("onset".into(), json!(onset));
-            }
+        if let Some(onset) = reaction
+            .effective_time
+            .as_ref()
+            .and_then(|t| point_of(t, ctx.report))
+            .and_then(|raw| map_datetime(raw, ctx.report))
+        {
+            out.insert("onset".into(), json!(onset));
         }
         let own = nested(reaction)
             .find(|s| is_severity(s))
@@ -343,17 +349,12 @@ fn map_observation(concern: &Statement, observation: &Statement, ctx: &mut Conte
     map_code(observation, value, &mut resource, ctx);
 
     if let Some(time) = observation.effective_time.as_ref() {
-        if let Some(raw) = start_of(observation).and_then(|p| p.value) {
-            if let Some(onset) = map_datetime(&raw, ctx.report) {
-                resource.insert("onsetDateTime".into(), json!(onset));
-            }
+        // The interval's ends (one may come from its width), with a point value as the onset.
+        let (onset, end) = ends_from_value(time, map_datetime, ctx.report);
+        if let Some(onset) = onset {
+            resource.insert("onsetDateTime".into(), json!(onset));
         }
-        if let Some(date) = time
-            .high
-            .as_ref()
-            .and_then(|h| h.value.as_deref())
-            .and_then(|raw| map_datetime(raw, ctx.report))
-        {
+        if let Some(date) = end {
             extensions.push(json!({ "url": ABATEMENT_URL, "valueDateTime": date }));
         }
     }

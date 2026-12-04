@@ -389,6 +389,26 @@ pub fn map_datetime(value: &str, report: &mut Report) -> Option<String> {
     }
 }
 
+/// The time of day (FHIR `time`, `hh:mm:ss`) and the weekday (FHIR `days-of-week`) of a
+/// timestamp, each when the value has one. The offset is left out, since a time of day is local.
+/// `None` if the value is not a valid timestamp.
+pub(crate) fn time_of_day_and_weekday(value: &str) -> Option<(Option<String>, Option<String>)> {
+    let p = parse(value)?;
+    let time = p.hour.map(|h| {
+        format!(
+            "{h}:{}:{}{}",
+            p.minute.unwrap_or("00"),
+            p.second.unwrap_or("00"),
+            p.fraction.map(|f| format!(".{f}")).unwrap_or_default()
+        )
+    });
+    let weekday = p.month.zip(p.day).and_then(|(m, d)| {
+        let month = usize::try_from(num(m)).ok()?.checked_sub(1)?;
+        weekday_of(num(p.year), month, num(d)).map(str::to_ascii_lowercase)
+    });
+    Some((time, weekday))
+}
+
 /// A sortable key for a timestamp: its date and time digits padded to 14. Offsets are ignored,
 /// which is accurate enough to order the times within one document. A value that is not a
 /// timestamp keys on its leading digits.

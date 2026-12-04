@@ -3,10 +3,11 @@
 //! No IG page covers care teams; this follows C-CDA and the US Core CareTeam profile.
 //! See `docs/decisions/0016-care-team.md`.
 
-use ccda_model::{Author, ClinicalDocument, Statement, StatementKind};
+use ccda_model::{Author, ClinicalDocument, Statement, StatementKind, Time};
 use serde_json::{json, Map, Value};
 
 use crate::author::{register_organization, register_practitioner};
+use crate::interval::{ends_from_value, has_time, omit_participation_time, period};
 use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
 
 const CARE_TEAM_ORGANIZER: &str = "2.16.840.1.113883.10.20.22.4.500";
@@ -23,15 +24,10 @@ fn status(code: &str) -> Option<&'static str> {
     })
 }
 
-fn period(raw_low: Option<&str>, raw_high: Option<&str>, ctx: &mut Context) -> Option<Value> {
-    let mut p = Map::new();
-    if let Some(d) = raw_low.and_then(|v| map_datetime(v, ctx.report)) {
-        p.insert("start".into(), json!(d));
-    }
-    if let Some(d) = raw_high.and_then(|v| map_datetime(v, ctx.report)) {
-        p.insert("end".into(), json!(d));
-    }
-    (!p.is_empty()).then_some(Value::Object(p))
+/// The `period` of a care team or member: its interval, with a point `value` as the start.
+fn period_of(t: &Time, ctx: &mut Context) -> Option<Value> {
+    let (start, end) = ends_from_value(t, map_datetime, ctx.report);
+    period(start, end, ctx.report)
 }
 
 /// Map every Care Team Organizer in the document.
@@ -80,7 +76,7 @@ fn register_relative(member: &Author, relationship: Value, ctx: &mut Context) ->
     let telecoms: Vec<Value> = member
         .telecoms
         .iter()
-        .filter_map(crate::patient::telecom)
+        .filter_map(|t| crate::patient::telecom(t, ctx.report))
         .collect();
     if !telecoms.is_empty() {
         r.insert("telecom".into(), json!(telecoms));
@@ -88,7 +84,7 @@ fn register_relative(member: &Author, relationship: Value, ctx: &mut Context) ->
     let addresses: Vec<Value> = member
         .addresses
         .iter()
-        .filter_map(crate::patient::address)
+        .filter_map(|a| crate::patient::address(a, ctx.report))
         .collect();
     if !addresses.is_empty() {
         r.insert("address".into(), json!(addresses));
@@ -123,16 +119,8 @@ fn map_team(s: &Statement, ctx: &mut Context) -> Value {
         }
     }
     r.insert("subject".into(), json!({ "reference": ctx.patient }));
-    if let Some(t) = &s.effective_time {
-        let low = t
-            .low
-            .as_ref()
-            .and_then(|p| p.value.as_deref())
-            .or(t.value.as_deref());
-        let high = t.high.as_ref().and_then(|p| p.value.as_deref());
-        if let Some(p) = period(low, high, ctx) {
-            r.insert("period".into(), p);
-        }
+    if let Some(p) = s.effective_time.as_ref().and_then(|t| period_of(t, ctx)) {
+        r.insert("period".into(), p);
     }
 
     let mut participants = Vec::new();
@@ -178,15 +166,15 @@ fn map_team(s: &Statement, ctx: &mut Context) -> Value {
             {
                 p.insert("onBehalfOf".into(), json!({ "reference": org }));
             }
-            let t = member.effective_time.as_ref();
-            let low = t
-                .and_then(|t| t.low.as_ref())
-                .and_then(|p| p.value.as_deref())
-                .or_else(|| t.and_then(|t| t.value.as_deref()));
-            let high = t
-                .and_then(|t| t.high.as_ref())
-                .and_then(|p| p.value.as_deref());
-            if let Some(per) = period(low, high, ctx) {
+            // The member act's time, else the performer's own.
+            let time = match member.effective_time.as_ref().filter(|t| has_time(t)) {
+                Some(t) => {
+                    omit_participation_time(performer.time.as_ref(), ctx.report);
+                    Some(t)
+                }
+                None => performer.time.as_ref(),
+            };
+            if let Some(per) = time.and_then(|t| period_of(t, ctx)) {
                 p.insert("period".into(), per);
             }
             participants.push(Value::Object(p));
@@ -250,6 +238,28 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("urn:uuid:"));
+    }
+
+    #[test]
+    fn the_performer_time_is_the_period_when_the_member_has_none() {
+        let timed = MEMBER.replace(
+            "<performer>",
+            r#"<performer><time><low value="20240301"/></time>"#,
+        );
+        let (out, _) = run(
+            &timed.replace(
+                r#"<effectiveTime><low value="20240201"/></effectiveTime>"#,
+                "",
+            ),
+            "active",
+        );
+        assert_eq!(out[0]["participant"][0]["period"]["start"], "2024-03-01");
+        let (out, report) = run(&timed, "active");
+        assert_eq!(out[0]["participant"][0]["period"]["start"], "2024-02-01");
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "participant.time.unsupported"));
     }
 
     #[test]

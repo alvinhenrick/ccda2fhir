@@ -8,6 +8,7 @@
 use ccda_model::{Author, AuthorOrganization};
 use serde_json::{json, Map, Value};
 
+use crate::interval::point_of;
 use crate::timestamp::time_key;
 use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
 
@@ -89,7 +90,7 @@ pub(crate) fn register_organization(org: &AuthorOrganization, ctx: &mut Context)
     let telecoms: Vec<Value> = org
         .telecoms
         .iter()
-        .filter_map(crate::patient::telecom)
+        .filter_map(|t| crate::patient::telecom(t, ctx.report))
         .collect();
     if !telecoms.is_empty() {
         resource.insert("telecom".into(), json!(telecoms));
@@ -97,7 +98,7 @@ pub(crate) fn register_organization(org: &AuthorOrganization, ctx: &mut Context)
     let addresses: Vec<Value> = org
         .addresses
         .iter()
-        .filter_map(crate::patient::address)
+        .filter_map(|a| crate::patient::address(a, ctx.report))
         .collect();
     if !addresses.is_empty() {
         resource.insert("address".into(), json!(addresses));
@@ -188,7 +189,7 @@ pub(crate) fn register_practitioner(author: &Author, ctx: &mut Context) -> Optio
     let telecoms: Vec<Value> = author
         .telecoms
         .iter()
-        .filter_map(crate::patient::telecom)
+        .filter_map(|t| crate::patient::telecom(t, ctx.report))
         .collect();
     if !telecoms.is_empty() {
         resource.insert("telecom".into(), json!(telecoms));
@@ -196,7 +197,7 @@ pub(crate) fn register_practitioner(author: &Author, ctx: &mut Context) -> Optio
     let addresses: Vec<Value> = author
         .addresses
         .iter()
-        .filter_map(crate::patient::address)
+        .filter_map(|a| crate::patient::address(a, ctx.report))
         .collect();
     if !addresses.is_empty() {
         resource.insert("address".into(), json!(addresses));
@@ -305,7 +306,7 @@ pub(crate) fn register_related_person(a: &Author, ctx: &mut Context) -> Option<S
     let telecoms: Vec<Value> = a
         .telecoms
         .iter()
-        .filter_map(crate::patient::telecom)
+        .filter_map(|t| crate::patient::telecom(t, ctx.report))
         .collect();
     if !telecoms.is_empty() {
         r.insert("telecom".into(), json!(telecoms));
@@ -313,7 +314,7 @@ pub(crate) fn register_related_person(a: &Author, ctx: &mut Context) -> Option<S
     let addresses: Vec<Value> = a
         .addresses
         .iter()
-        .filter_map(crate::patient::address)
+        .filter_map(|a| crate::patient::address(a, ctx.report))
         .collect();
     if !addresses.is_empty() {
         r.insert("address".into(), json!(addresses));
@@ -410,17 +411,23 @@ pub(crate) fn apply_authors(
         return;
     }
 
-    // (author, agent reference, organization reference). Software authors are agents of the
+    // Each author's time, read once: when it wrote, one point.
+    let times: Vec<Option<&str>> = authors
+        .iter()
+        .map(|a| a.time.as_ref().and_then(|t| point_of(t, ctx.report)))
+        .collect();
+
+    // (author time, agent reference, organization reference). Software authors are agents of the
     // Provenance (a Device), but a Device cannot be a `recorder`.
-    let mut agents: Vec<(&Author, String, Option<String>)> = Vec::new();
+    let mut agents: Vec<(Option<&str>, String, Option<String>)> = Vec::new();
     let mut software: Vec<(String, Option<String>)> = Vec::new();
-    for author in authors {
+    for (author, time) in authors.iter().zip(&times) {
         if let Some(practitioner) = register_practitioner(author, ctx) {
             let organization = author
                 .organization
                 .as_ref()
                 .and_then(|org| register_organization(org, ctx));
-            agents.push((author, practitioner, organization));
+            agents.push((*time, practitioner, organization));
         } else if let Some(device) = register_device(author, ctx) {
             let organization = author
                 .organization
@@ -436,16 +443,13 @@ pub(crate) fn apply_authors(
         fields.recorder,
         agents
             .iter()
-            .max_by_key(|(a, _, _)| a.time.as_deref().map(time_key).unwrap_or_default()),
+            .max_by_key(|(time, _, _)| time.map(time_key).unwrap_or_default()),
     ) {
         resource.insert(field.into(), json!({ "reference": practitioner }));
     }
 
     // Earliest author time wins `recordedDate`; earlier in the document breaks ties.
-    let earliest = authors
-        .iter()
-        .filter_map(|a| a.time.as_deref())
-        .min_by_key(|t| time_key(t));
+    let earliest = times.iter().flatten().min_by_key(|t| time_key(t));
     let recorded = earliest.and_then(|raw| map_datetime(raw, ctx.report));
     if let Some(date) = &recorded {
         resource.insert(fields.date.into(), json!(date));
@@ -505,7 +509,7 @@ pub(crate) fn apply_authors(
 mod tests {
     use super::*;
     use crate::Report;
-    use ccda_model::{AuthorOrganization, Identifier};
+    use ccda_model::{AuthorOrganization, Identifier, Time};
     use ccda_terminology::BuiltinTerminology;
 
     /// An id; only the real-looking ones (10 digits) are NPIs, so short test ids do not trip the
@@ -523,9 +527,16 @@ mod tests {
         }
     }
 
+    fn at(value: &str) -> Time {
+        Time {
+            value: Some(value.into()),
+            ..Time::default()
+        }
+    }
+
     fn person(n: &str, family: &str, time: Option<&str>) -> Author {
         Author {
-            time: time.map(Into::into),
+            time: time.map(at),
             ids: vec![npi(n)],
             family: Some(family.into()),
             given: vec!["Pat".into()],
@@ -567,6 +578,7 @@ mod tests {
             telecoms: vec![Telecom {
                 use_code: Some("HP".into()),
                 value: Some("tel:555-0100".into()),
+                ..Telecom::default()
             }],
             ..AuthorOrganization::default()
         };
@@ -710,7 +722,7 @@ mod tests {
     #[test]
     fn software_author_is_a_provenance_agent_but_never_the_recorder() {
         let device = Author {
-            time: Some("20200101090000-0500".into()),
+            time: Some(at("20200101090000-0500")),
             device_name: Some("EHR".into()),
             ..Author::default()
         };
@@ -728,7 +740,7 @@ mod tests {
     #[test]
     fn a_person_and_software_share_one_provenance_and_the_person_is_the_recorder() {
         let device = Author {
-            time: Some("20200101090000-0500".into()),
+            time: Some(at("20200101090000-0500")),
             device_name: Some("EHR".into()),
             ..Author::default()
         };
@@ -766,7 +778,7 @@ mod tests {
     fn people_without_ids_are_keyed_by_name() {
         let nameless_id = |family: &str| Author {
             family: Some(family.into()),
-            time: Some("20200101090000-0500".into()),
+            time: Some(at("20200101090000-0500")),
             ..Author::default()
         };
         let (_, extra, _) = run(&[nameless_id("Doe"), nameless_id("Doe"), nameless_id("Roe")]);
@@ -776,7 +788,7 @@ mod tests {
     #[test]
     fn software_with_an_id_is_a_device_not_a_practitioner() {
         let device = Author {
-            time: Some("20200101090000-0500".into()),
+            time: Some(at("20200101090000-0500")),
             ids: vec![npi("2222222228")],
             device_name: Some("EHR".into()),
             ..Author::default()

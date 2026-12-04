@@ -9,7 +9,8 @@
 use ccda_model::{ClinicalDocument, Participant, Statement};
 use serde_json::{json, Map, Value};
 
-use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
+use crate::interval::{omit_participation_time, time_or_period};
+use crate::{map_codeable_concept, map_identifier, Context};
 
 const PRODUCT_INSTANCE: &str = "2.16.840.1.113883.10.20.22.4.37";
 const NON_MEDICINAL_SUPPLY: &str = "2.16.840.1.113883.10.20.22.4.50";
@@ -28,6 +29,9 @@ pub fn map_devices(doc: &ClinicalDocument, ctx: &mut Context) -> Vec<Value> {
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();
     for (owner, p) in found {
+        // A device takes part with no time in FHIR: the Device, the procedure's `focalDevice` and
+        // the use statement's `device` have none.
+        omit_participation_time(p.time.as_ref(), ctx.report);
         let hrf = udi_of(p);
         let known = hrf
             .as_ref()
@@ -106,18 +110,12 @@ fn device_use_statement(s: &Statement, device_id: &str, ctx: &mut Context) -> Va
         "device".into(),
         json!({ "reference": ctx.reference("Device", device_id) }),
     );
-    if let Some(t) = &s.effective_time {
-        let mut period = Map::new();
-        let start = t.low.as_ref().and_then(|l| l.value.as_deref());
-        let end = t.high.as_ref().and_then(|h| h.value.as_deref());
-        for (key, raw) in [("start", start), ("end", end)] {
-            if let Some(d) = raw.and_then(|raw| map_datetime(raw, ctx.report)) {
-                period.insert(key.into(), json!(d));
-            }
-        }
-        if !period.is_empty() {
-            r.insert("timingPeriod".into(), Value::Object(period));
-        }
+    if let Some((suffix, timing)) = s
+        .effective_time
+        .as_ref()
+        .and_then(|t| time_or_period(t, ctx.report))
+    {
+        r.insert(format!("timing{suffix}"), timing);
     }
     Value::Object(r)
 }
@@ -349,5 +347,40 @@ mod tests {
         let (out, report) = run(xml);
         assert!(out[0].get("udiCarrier").is_none());
         assert!(report.issues.iter().any(|i| i.code == "device.udi.missing"));
+    }
+
+    #[test]
+    fn supply_time_is_a_point_or_a_period() {
+        let supply = |time: &str| {
+            format!(
+                r#"<entry><supply classCode="SPLY" moodCode="EVN">
+  <templateId root="2.16.840.1.113883.10.20.22.4.50"/>
+  <statusCode code="active"/>{time}
+  <participant typeCode="PRD"><participantRole classCode="MANU">
+    <templateId root="2.16.840.1.113883.10.20.22.4.37"/>
+    <playingDevice><code code="87405001" codeSystem="2.16.840.1.113883.6.96"/></playingDevice>
+  </participantRole></participant>
+</supply></entry>"#
+            )
+        };
+        let statement = |time: &str| {
+            let (out, _) = run(&supply(time));
+            out.into_iter()
+                .find(|r| r["resourceType"] == "DeviceUseStatement")
+                .unwrap()
+        };
+        let point = statement(r#"<effectiveTime value="20240101"/>"#);
+        assert_eq!(point["timingDateTime"], "2024-01-01");
+        assert!(point.get("timingPeriod").is_none());
+        let center = statement(r#"<effectiveTime><center value="20240101"/></effectiveTime>"#);
+        assert_eq!(center["timingDateTime"], "2024-01-01");
+        let interval = statement(
+            r#"<effectiveTime><low value="20240101"/><width value="7" unit="d"/></effectiveTime>"#,
+        );
+        assert_eq!(
+            interval["timingPeriod"],
+            json!({ "start": "2024-01-01", "end": "2024-01-08" })
+        );
+        assert!(interval.get("timingDateTime").is_none());
     }
 }

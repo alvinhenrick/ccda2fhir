@@ -478,6 +478,10 @@
       "severity": "info"
     },
     {
+      "code": "participant.time.unsupported",
+      "severity": "warning"
+    },
+    {
       "code": "composition.status.assumed",
       "severity": "info"
     }

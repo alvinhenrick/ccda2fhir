@@ -9,6 +9,7 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, AuthorFields};
+use crate::interval::{ends_from_value, has_parts, omit_participation_time, period, point_of};
 use crate::util::nested;
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
@@ -115,25 +116,12 @@ fn map_directive(s: &Statement, ctx: &mut Context) -> Value {
         {
             r.insert("dateTime".into(), json!(low));
         }
-        let mut period = Map::new();
-        if let Some(v) = t
-            .low
-            .as_ref()
-            .and_then(|l| l.value.as_deref())
-            .and_then(|v| map_datetime(v, ctx.report))
-        {
-            period.insert("start".into(), json!(v));
-        }
-        if let Some(v) = t
-            .high
-            .as_ref()
-            .and_then(|h| h.value.as_deref())
-            .and_then(|v| map_datetime(v, ctx.report))
-        {
-            period.insert("end".into(), json!(v));
-        }
-        if !period.is_empty() {
-            provision.insert("period".into(), Value::Object(period));
+        // A value alone is the dateTime, not a provision period.
+        if has_parts(t) {
+            let (start, end) = ends_from_value(t, map_datetime, ctx.report);
+            if let Some(period) = period(start, end, ctx.report) {
+                provision.insert("period".into(), period);
+            }
         }
     }
     if let Some(Cv::Coded(code)) = s.values.first() {
@@ -150,7 +138,12 @@ fn map_directive(s: &Statement, ctx: &mut Context) -> Value {
             Some("VRF") => {
                 let mut v = Map::new();
                 v.insert("verified".into(), json!(true));
-                if let Some(d) = p.time.as_deref().and_then(|t| map_datetime(t, ctx.report)) {
+                if let Some(d) = p
+                    .time
+                    .as_ref()
+                    .and_then(|t| point_of(t, ctx.report))
+                    .and_then(|t| map_datetime(t, ctx.report))
+                {
                     v.insert("verificationDate".into(), json!(d));
                 }
                 verifications.push(Value::Object(v));
@@ -171,6 +164,7 @@ fn map_directive(s: &Statement, ctx: &mut Context) -> Value {
                             });
                         actors
                             .push(json!({ "role": role, "reference": { "reference": reference } }));
+                        omit_participation_time(p.time.as_ref(), ctx.report);
                     }
                     None => other = true,
                 }
