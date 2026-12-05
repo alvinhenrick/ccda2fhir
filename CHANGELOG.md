@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0](https://github.com/alvinhenrick/ccda2fhir/compare/v0.1.2...v0.2.0) - 2026-12-05
+
+### Added
+
+- [**breaking**] make serde_json arbitrary_precision optional for the library ([#99](https://github.com/alvinhenrick/ccda2fhir/pull/99))
+
 ## 0.1.0
 
 First release. A C-CDA to FHIR R4 converter in Rust, library first, with a command line tool and an
