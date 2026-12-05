@@ -782,6 +782,30 @@ mod tests {
     }
 
     #[test]
+    fn a_problem_with_its_code_system_named_instead_of_an_oid_keeps_the_system() {
+        for value in [
+            r#"<value xsi:type="CD" code="E11.9" codeSystem="ICD10CM" displayName="Type 2 diabetes mellitus"/>"#,
+            r#"<value xsi:type="CD" code="E11.9" codeSystemName="ICD-10-CM" displayName="Type 2 diabetes mellitus"/>"#,
+        ] {
+            let (c, r) = run(&document(
+                "11450-4",
+                r#"<statusCode code="active"/>"#,
+                &observation("", "", value, ""),
+            ));
+            assert_eq!(
+                c[0]["code"],
+                json!({ "coding": [{
+                    "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                    "code": "E11.9",
+                    "display": "Type 2 diabetes mellitus"
+                }] }),
+                "{value}"
+            );
+            assert_eq!(codes(&r), ["coding.system.from-name"], "{value}");
+        }
+    }
+
+    #[test]
     fn concern_without_observation_makes_no_condition() {
         let (conditions, report) = run(&document("11450-4", "", ""));
         assert!(conditions.is_empty());

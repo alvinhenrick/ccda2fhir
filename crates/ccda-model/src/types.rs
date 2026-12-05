@@ -34,6 +34,8 @@ pub struct Code {
     pub code: Option<String>,
     /// OID of the code system.
     pub code_system: Option<String>,
+    /// `codeSystemName`: the common name of the code system.
+    pub code_system_name: Option<String>,
     /// Display name for the code.
     pub display_name: Option<String>,
     /// Text from `originalText`: either written there, or resolved from the section narrative.
@@ -179,6 +181,7 @@ pub(crate) fn parse_code(node: &Node, narrative: &Narrative) -> Code {
     Code {
         code: attr(node, "code"),
         code_system: attr(node, "codeSystem"),
+        code_system_name: attr(node, "codeSystemName"),
         display_name: attr(node, "displayName"),
         original_text: own_text
             .or_else(|| reference.as_deref().and_then(|r| resolve(r, narrative))),

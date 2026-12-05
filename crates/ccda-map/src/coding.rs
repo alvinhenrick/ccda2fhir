@@ -2,7 +2,7 @@
 //! FHIR CodeableConcept" table.
 
 use ccda_model::Code;
-use ccda_terminology::{is_oid, Terminology};
+use ccda_terminology::{SystemSource, Terminology};
 use serde_json::{json, Map, Value};
 
 use crate::Report;
@@ -20,11 +20,34 @@ fn coding(
         return None;
     }
     let mut coding = Map::new();
-    match code.code_system.as_deref() {
-        Some(oid) if is_oid(oid) => {
-            coding.insert("system".into(), json!(terminology.system_for_oid(oid)));
+    match terminology.system_for_code(
+        code.code_system.as_deref(),
+        code.code_system_name.as_deref(),
+        value,
+    ) {
+        Some((system, source)) => {
+            match source {
+                SystemSource::Oid => {}
+                SystemSource::UrnOid => report.info(
+                    "coding.system.from-urn-oid",
+                    "a codeSystem is an OID written as a urn:oid: URI; the OID was mapped as usual",
+                ),
+                SystemSource::Uri => report.info(
+                    "coding.system.from-uri",
+                    "a codeSystem is a FHIR system URI instead of an OID; it was used as the coding system",
+                ),
+                SystemSource::Name => report.info(
+                    "coding.system.from-name",
+                    "a code system was named instead of given as an OID; the coding system was taken from the name",
+                ),
+                SystemSource::AmbiguousName => report.warn(
+                    "coding.system.from-ambiguous-name",
+                    "a code system name can mean more than one code system; the one US documents mean by it was assumed from the code's form",
+                ),
+            }
+            coding.insert("system".into(), json!(system));
         }
-        Some(_) => report.warn(
+        None if code.code_system.is_some() => report.warn(
             "coding.system.invalid",
             "a codeSystem is not an OID; the coding system was omitted",
         ),
@@ -64,15 +87,20 @@ fn coding(
 }
 
 fn is_nucc_grouping(code: &Code, terminology: &dyn Terminology) -> bool {
-    let (Some(value), Some(oid)) = (code.code.as_deref(), code.code_system.as_deref()) else {
+    let Some(value) = code.code.as_deref().map(str::trim) else {
         return false;
     };
-    let v = value.trim().as_bytes();
+    let v = value.as_bytes();
     v.len() == 10
         && v[..9].iter().all(u8::is_ascii_digit)
         && v[9] == b'X'
-        && is_oid(oid)
-        && terminology.system_for_oid(oid) == "http://nucc.org/provider-taxonomy"
+        && terminology
+            .system_for_code(
+                code.code_system.as_deref(),
+                code.code_system_name.as_deref(),
+                value,
+            )
+            .is_some_and(|(system, _)| system == "http://nucc.org/provider-taxonomy")
 }
 
 /// The display name that stands in for text when nothing in a coded value has a code: the
@@ -281,6 +309,93 @@ mod tests {
         let (_, r) = map(&c);
         assert_eq!(r.issues[0].code, "coding.system.invalid");
         assert!(!r.issues[0].message.contains("Secret"));
+    }
+
+    fn named(system: Option<&str>, name: Option<&str>, value: &str) -> Code {
+        Code {
+            code: Some(value.into()),
+            code_system: system.map(Into::into),
+            code_system_name: name.map(Into::into),
+            ..Code::default()
+        }
+    }
+
+    #[test]
+    fn a_system_given_as_a_uri_or_a_name_is_recovered_and_reported() {
+        use crate::Severity::{Info, Warning};
+        const ICD_10_CM: &str = "http://hl7.org/fhir/sid/icd-10-cm";
+        const NAME: &str = "coding.system.from-name";
+        const AMBIGUOUS: &str = "coding.system.from-ambiguous-name";
+        const URI: &str = "coding.system.from-uri";
+        const URN_OID: &str = "coding.system.from-urn-oid";
+        for (system, name, issue, severity) in [
+            (Some("ICD10CM"), None, NAME, Info),
+            (Some("ICD-10-CM"), None, NAME, Info),
+            (None, Some("ICD-10-CM"), NAME, Info),
+            (Some("Secret-system"), Some("ICD-10-CM"), NAME, Info),
+            (Some("ICD10"), None, AMBIGUOUS, Warning),
+            (None, Some("ICD-10"), AMBIGUOUS, Warning),
+            (Some(ICD_10_CM), None, URI, Info),
+            (Some("urn:oid:2.16.840.1.113883.6.90"), None, URN_OID, Info),
+        ] {
+            let case = format!("{system:?} {name:?}");
+            let (v, r) = map(&named(system, name, "E11.9"));
+            assert_eq!(v.unwrap()["coding"][0]["system"], ICD_10_CM, "{case}");
+            assert_eq!(r.issues.len(), 1, "{case}");
+            assert_eq!(r.issues[0].code, issue, "{case}");
+            assert_eq!(r.issues[0].severity, severity, "{case}");
+            // The report never carries what the document wrote.
+            for written in [system, name].into_iter().flatten() {
+                assert!(!r.issues[0].message.contains(written), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_valid_oid_wins_over_the_name_and_an_unusable_name_still_warns() {
+        let mut c = code("44054006", "2.16.840.1.113883.6.96");
+        c.code_system_name = Some("ICD-10-CM".into());
+        let (v, r) = map(&c);
+        assert_eq!(v.unwrap()["coding"][0]["system"], "http://snomed.info/sct");
+        assert!(r.issues.is_empty());
+
+        const INVALID: &str = "coding.system.invalid";
+        const MISSING: &str = "coding.system.missing";
+        for (system, name, value, issue) in [
+            (Some("ICD10"), None, "250.00", INVALID),
+            (None, Some("ICD-10"), "250.00", MISSING),
+            (None, Some("HCPCS"), "99213", MISSING),
+            (Some("http://example.org/codes"), None, "A", INVALID),
+            (None, Some("Local codes"), "A", MISSING),
+        ] {
+            let case = format!("{system:?} {name:?}");
+            let (v, r) = map(&named(system, name, value));
+            assert!(v.unwrap()["coding"][0].get("system").is_none(), "{case}");
+            assert_eq!(r.issues.len(), 1, "{case}");
+            assert_eq!(r.issues[0].code, issue, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_recovered_system_gets_its_official_display_and_the_nucc_grouping_check() {
+        let mut c = named(Some("ICD10CM"), None, "I10");
+        c.display_name = Some("Hypertension".into());
+        let v = map(&c).0.unwrap();
+        assert_eq!(
+            v["coding"][0]["display"],
+            "Essential (primary) hypertension"
+        );
+        assert_eq!(v["text"], "Hypertension");
+
+        let mut c = named(None, Some("NUCC"), "200000000X");
+        c.display_name = Some("Allopathic & Osteopathic Physicians".into());
+        let (v, r) = map(&c);
+        assert_eq!(
+            v.unwrap(),
+            json!({ "text": "Allopathic & Osteopathic Physicians" })
+        );
+        assert_eq!(r.issues.len(), 1);
+        assert_eq!(r.issues[0].code, "coding.nucc-grouping.text-only");
     }
 
     #[test]
