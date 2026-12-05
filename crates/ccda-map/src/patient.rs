@@ -385,23 +385,31 @@ pub(crate) fn address(a: &Address) -> Option<Value> {
 pub(crate) fn telecom(t: &Telecom) -> Option<Value> {
     // FHIR values may not start or end with whitespace.
     let raw = t.value.as_deref()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let (system, value) = if let Some(v) = raw.strip_prefix("tel:") {
+    // A URI scheme is case-insensitive (RFC 3986), so `TEL:` is a phone too.
+    let after = |scheme: &str| {
+        raw.get(..scheme.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+            .map(|_| &raw[scheme.len()..])
+    };
+    let (system, value) = if let Some(v) = after("tel:") {
         ("phone", v)
-    } else if let Some(v) = raw.strip_prefix("fax:") {
+    } else if let Some(v) = after("fax:") {
         ("fax", v)
-    } else if let Some(v) = raw.strip_prefix("mailto:") {
+    } else if let Some(v) = after("mailto:") {
         ("email", v)
-    } else if raw.starts_with("http://") || raw.starts_with("https://") {
+    } else if after("http://").is_some() || after("https://").is_some() {
         ("url", raw)
     } else {
         ("other", raw)
     };
+    // FHIR strings may not be empty, so a bare scheme (`tel:`) is skipped like a blank value.
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
     let mut out = Map::new();
     out.insert("system".into(), json!(system));
-    out.insert("value".into(), json!(value.trim()));
+    out.insert("value".into(), json!(value));
     match t.use_code.as_deref() {
         Some("H" | "HP") => {
             out.insert("use".into(), json!("home"));
@@ -1014,6 +1022,45 @@ mod tests {
         assert_eq!(r["telecom"][1]["system"], "email");
         assert_eq!(r["telecom"][1]["value"], "a@example.com");
         assert_eq!(r["telecom"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn telecoms_with_nothing_after_the_scheme_are_skipped() {
+        let (r, report) = parse_doc(
+            r#"<telecom use="HP" value="tel:"/>
+<telecom value="fax:"/>
+<telecom use="WP" value="mailto:"/>
+<telecom value="tel: "/>
+<telecom use="MC" value="tel: +1-555-555-0100 "/>"#,
+            "",
+        );
+        assert_eq!(
+            r["telecom"],
+            json!([{ "system": "phone", "value": "+1-555-555-0100", "use": "mobile" }])
+        );
+        assert!(report.issues.is_empty());
+    }
+
+    #[test]
+    fn a_telecom_scheme_is_read_in_any_case() {
+        let (r, report) = parse_doc(
+            r#"<telecom use="HP" value="TEL:+1-555-555-0100"/>
+<telecom value="Fax:+1-555-555-0101"/>
+<telecom use="WP" value="MAILTO:someone@example.com"/>
+<telecom value="HTTPS://example.com/portal"/>
+<telecom value="TEL:"/>"#,
+            "",
+        );
+        assert_eq!(
+            r["telecom"],
+            json!([
+                { "system": "phone", "value": "+1-555-555-0100", "use": "home" },
+                { "system": "fax", "value": "+1-555-555-0101" },
+                { "system": "email", "value": "someone@example.com", "use": "work" },
+                { "system": "url", "value": "HTTPS://example.com/portal" }
+            ])
+        );
+        assert!(report.issues.is_empty());
     }
 
     #[test]
