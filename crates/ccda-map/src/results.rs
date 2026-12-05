@@ -347,6 +347,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "arbitrary_precision")]
     fn decimals_keep_their_written_precision() {
         let (out, _) = run(&doc(
             "",
@@ -357,7 +358,34 @@ mod tests {
                 "20240101",
             ),
         ));
-        assert!(serde_json::to_string(&out).unwrap().contains("5.40"));
+        assert_eq!(
+            kind(&out, "Observation")[0]["valueQuantity"]["value"].to_string(),
+            "5.40"
+        );
+    }
+
+    #[test]
+    #[cfg(not(feature = "arbitrary_precision"))]
+    fn decimal_values_become_numbers() {
+        let (out, report) = run(&doc(
+            "",
+            &member(
+                "1-1",
+                "completed",
+                r#"<value xsi:type="PQ" value="5.40" unit="mg"/>"#,
+                "20240101",
+            ),
+        ));
+        // The exact text, so a dependency that turns `arbitrary_precision` back on fails here.
+        assert_eq!(
+            kind(&out, "Observation")[0]["valueQuantity"]["value"].to_string(),
+            "5.4"
+        );
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "decimal.precision.reduced"));
+        assert!(!report.issues.iter().any(|i| i.code == "decimal.rounded"));
     }
 
     #[test]
