@@ -6,6 +6,7 @@ use ccda_model::{Quantity, Statement, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, AuthorFields};
+use crate::nullflavor::data_absent_reason_concept;
 use crate::{
     data_absent_reason_extension, decimal, map_codeable_concept, map_datetime, map_identifier,
     map_quantity, Context,
@@ -113,14 +114,20 @@ pub(crate) fn insert_value(r: &mut Map<String, Value>, s: &Statement, ctx: &mut 
             if let Some(v) = map_quantity(q, ctx.report) {
                 r.insert("valueQuantity".into(), v);
             } else if let Some(nf) = q.null_flavor.as_deref() {
-                r.insert("dataAbsentReason".into(), dar_concept(nf, ctx));
+                r.insert(
+                    "dataAbsentReason".into(),
+                    data_absent_reason_concept(nf, ctx.report),
+                );
             }
         }
         Cv::Coded(c) => {
             if let Some(v) = map_codeable_concept(c, ctx.terminology, ctx.report) {
                 r.insert("valueCodeableConcept".into(), v);
             } else if let Some(nf) = c.null_flavor.as_deref() {
-                r.insert("dataAbsentReason".into(), dar_concept(nf, ctx));
+                r.insert(
+                    "dataAbsentReason".into(),
+                    data_absent_reason_concept(nf, ctx.report),
+                );
             }
         }
         Cv::Integer(x) => match x.value.as_deref().and_then(|v| v.parse::<i64>().ok()) {
@@ -168,15 +175,12 @@ pub(crate) fn insert_value(r: &mut Map<String, Value>, s: &Statement, ctx: &mut 
     }
 }
 
-fn dar_concept(nf: &str, ctx: &mut Context) -> Value {
-    let ext = data_absent_reason_extension(nf, ctx.report);
-    let code = ext["valueCode"].clone();
-    json!({ "coding": [{ "system": "http://terminology.hl7.org/CodeSystem/data-absent-reason", "code": code }] })
-}
-
 fn absent_scalar(r: &mut Map<String, Value>, nf: Option<&str>, ctx: &mut Context) {
     if let Some(nf) = nf {
-        r.insert("dataAbsentReason".into(), dar_concept(nf, ctx));
+        r.insert(
+            "dataAbsentReason".into(),
+            data_absent_reason_concept(nf, ctx.report),
+        );
     }
 }
 

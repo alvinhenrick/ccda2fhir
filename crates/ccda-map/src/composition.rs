@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use crate::author::{
     register_author_agent, register_organization, register_practitioner, register_related_person,
 };
+use crate::nullflavor::data_absent_reason_concept;
 use crate::util::narrative_div;
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
@@ -115,17 +116,18 @@ pub fn map_composition(doc: &ClinicalDocument, ctx: &mut Context, resources: &[V
         .code
         .as_ref()
         .and_then(|c| map_codeable_concept(c, ctx.terminology, ctx.report));
-    match &type_ {
-        Some(t) => {
-            r.insert("type".into(), t.clone());
-        }
-        None => {
-            ctx.report.warn(
-                "composition.type.missing",
-                "the document has no usable code; Composition.type could not be set",
-            );
-        }
-    }
+    // Required (1..1). The binding is preferred and LOINC's document codes have no "unknown"
+    // document, so, following US Core's missing-data rule, it is a code from the data-absent-reason
+    // code system.
+    let type_or_absent = type_.clone().unwrap_or_else(|| {
+        ctx.report.warn(
+            "composition.type.missing",
+            "the document has no usable code; Composition.type was marked absent",
+        );
+        let null_flavor = doc.code.as_ref().and_then(|c| c.null_flavor.as_deref());
+        data_absent_reason_concept(null_flavor.unwrap_or("UNK"), ctx.report)
+    });
+    r.insert("type".into(), type_or_absent);
     r.insert("subject".into(), json!({ "reference": ctx.patient }));
     match &date {
         Some(d) => {
@@ -525,6 +527,27 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.code == "composition.author.missing"));
+    }
+
+    #[test]
+    fn missing_type_is_marked_absent() {
+        let code = r#"<code code="34133-9" codeSystem="2.16.840.1.113883.6.1" displayName="Summarization of episode note"/>"#;
+        assert!(DOC.contains(code));
+        for (replacement, reason) in [("", "unknown"), (r#"<code nullFlavor="MSK"/>"#, "masked")] {
+            let (c, report) = run(&DOC.replace(code, replacement), &[]);
+            assert_eq!(
+                c["type"],
+                json!({ "coding": [{
+                    "system": "http://terminology.hl7.org/CodeSystem/data-absent-reason",
+                    "code": reason
+                }] })
+            );
+            assert_eq!(c["title"], "Continuity of Care");
+            assert!(report
+                .issues
+                .iter()
+                .any(|i| i.code == "composition.type.missing"));
+        }
     }
 
     #[test]

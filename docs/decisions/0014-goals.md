@@ -13,4 +13,5 @@ Status: accepted. No IG page covers goals; this follows C-CDA Goal Observation (
 
 ## Update (docs refresh)
 
-Progress, `priority` and `addresses` were done in ADR 0048.
+Progress, `priority` and `addresses` were done in ADR 0048. A goal with neither code nor value is described by its
+text, or marked with a data-absent-reason, and claims `us-core-goal` (ADR 0074).
