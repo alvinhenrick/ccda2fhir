@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use roxmltree::Node;
 
-use crate::xml::{attr, child, children, is_hl7, text_of, XSI_NS};
+use crate::xml::{attr, child, children, text_of, XSI_NS};
 
 /// `<templateId root=".." extension=".."/>`: names the rules a node conforms to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -273,19 +273,4 @@ pub(crate) fn parse_value(node: &Node, narrative: &Narrative) -> Value {
             xsi_type: xsi_type.map(str::to_owned),
         },
     }
-}
-
-/// True for the statement element names we recognize.
-pub(crate) fn is_statement_element(node: &Node) -> bool {
-    [
-        "act",
-        "observation",
-        "substanceAdministration",
-        "supply",
-        "procedure",
-        "encounter",
-        "organizer",
-    ]
-    .iter()
-    .any(|name| is_hl7(node, name))
 }

@@ -54,12 +54,33 @@ pub enum ParseError {
     TooLarge { size: usize, limit: usize },
     #[error("input is not valid UTF-8")]
     NotUtf8,
-    #[error("XML could not be parsed or exceeded a safety limit")]
-    Xml,
+    /// The XML parser's error: the input is not well-formed, has a `DOCTYPE`, or has more nodes
+    /// than [`Limits::max_nodes`]. The message gives the parser's reason and position without the
+    /// names it can quote, since a word written as markup inside text (`<word>`) is a name to the
+    /// parser. The wrapped error has the full reason.
+    #[error("XML could not be parsed: {}", xml_reason(.0))]
+    Xml(#[from] roxmltree::Error),
     #[error("root element is not a ClinicalDocument in the HL7 v3 namespace")]
     NotClinicalDocument,
     #[error("sections or clinical statements are nested deeper than the supported limit")]
     TooDeep,
+}
+
+/// roxmltree's reason, except where it quotes a name. A word the sender meant as text but wrote
+/// as markup (`<word>`, `</word>`, `&word;`) is a name to the parser, so those reasons say only
+/// what went wrong and where. roxmltree's other messages hold no document content.
+fn xml_reason(err: &roxmltree::Error) -> String {
+    use roxmltree::Error as E;
+    match err {
+        E::UnexpectedCloseTag(_, _, pos) => {
+            format!("a closing tag doesn't match its element at {pos}")
+        }
+        E::UnknownEntityReference(_, pos) => format!("unknown entity reference at {pos}"),
+        E::DuplicatedAttribute(_, pos) => format!("duplicated attribute at {pos}"),
+        E::UnknownNamespace(_, pos) => format!("unknown namespace prefix at {pos}"),
+        E::DuplicatedNamespace(_, pos) => format!("namespace declared twice at {pos}"),
+        other => other.to_string(),
+    }
 }
 
 /// A parsed C-CDA document.
@@ -200,7 +221,7 @@ pub fn parse_with_limits(xml: &[u8], limits: &Limits) -> Result<ClinicalDocument
         allow_dtd: false,
         nodes_limit: limits.max_nodes,
     };
-    let doc = Document::parse_with_options(text, options).map_err(|_| ParseError::Xml)?;
+    let doc = Document::parse_with_options(text, options)?;
 
     let root = doc.root_element();
     if !is_hl7(&root, "ClinicalDocument") {
@@ -374,7 +395,10 @@ mod tests {
         let bomb = r#"<?xml version="1.0"?>
 <!DOCTYPE lolz [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;">]>
 <ClinicalDocument xmlns="urn:hl7-org:v3">&b;</ClinicalDocument>"#;
-        assert_eq!(parse(bomb.as_bytes()), Err(ParseError::Xml));
+        assert_eq!(
+            parse(bomb.as_bytes()),
+            Err(ParseError::Xml(roxmltree::Error::DtdDetected))
+        );
     }
 
     #[test]
@@ -393,6 +417,18 @@ mod tests {
     }
 
     #[test]
+    fn enforces_node_limit() {
+        let limits = Limits {
+            max_nodes: 3,
+            ..Limits::default()
+        };
+        assert_eq!(
+            parse_with_limits(SAMPLE.as_bytes(), &limits),
+            Err(ParseError::Xml(roxmltree::Error::NodesLimitReached))
+        );
+    }
+
+    #[test]
     fn rejects_invalid_utf8() {
         assert_eq!(parse(&[0xff, 0xfe, 0xfd]), Err(ParseError::NotUtf8));
     }
@@ -401,6 +437,43 @@ mod tests {
     fn error_messages_contain_no_document_content() {
         let msg = parse(b"<Secret-Patient-Name/>").unwrap_err().to_string();
         assert!(!msg.contains("Secret"));
+    }
+
+    #[test]
+    fn malformed_xml_error_says_what_and_where() {
+        let xml = "<ClinicalDocument xmlns=\"urn:hl7-org:v3\">\n  <title>Secret</code>\n</ClinicalDocument>";
+        let err = parse(xml.as_bytes()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "XML could not be parsed: a closing tag doesn't match its element at 2:16"
+        );
+        let ParseError::Xml(reason) = err else {
+            panic!("expected an XML error");
+        };
+        assert_eq!(
+            reason,
+            roxmltree::Error::UnexpectedCloseTag(
+                "title".into(),
+                "code".into(),
+                roxmltree::TextPos::new(2, 16)
+            )
+        );
+    }
+
+    #[test]
+    fn a_word_written_as_markup_stays_out_of_the_message() {
+        for xml in [
+            "<ClinicalDocument xmlns=\"urn:hl7-org:v3\"><title>Seen by <Lee> today</title></ClinicalDocument>",
+            "<ClinicalDocument xmlns=\"urn:hl7-org:v3\"><title>Seen by </Lee> today</title></ClinicalDocument>",
+            "<ClinicalDocument xmlns=\"urn:hl7-org:v3\"><title>Seen by &Lee; today</title></ClinicalDocument>",
+            "<ClinicalDocument xmlns=\"urn:hl7-org:v3\"><Lee:title/></ClinicalDocument>",
+            "<ClinicalDocument xmlns=\"urn:hl7-org:v3\"><title Lee=\"1\" Lee=\"2\"/></ClinicalDocument>",
+            "<ClinicalDocument xmlns=\"urn:hl7-org:v3\"><title xmlns:Lee=\"urn:a\" xmlns:Lee=\"urn:b\"/></ClinicalDocument>",
+        ] {
+            let msg = parse(xml.as_bytes()).unwrap_err().to_string();
+            assert!(msg.starts_with("XML could not be parsed: "), "{msg}");
+            assert!(!msg.contains("Lee"), "{msg}");
+        }
     }
 
     // Synthetic problem list modelled on the IG's example (no real patient data).
