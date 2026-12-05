@@ -677,6 +677,35 @@ mod tests {
     }
 
     #[test]
+    fn an_allergen_with_only_a_display_name_keeps_it_as_text() {
+        let allergen = |attrs: &str| {
+            format!(
+                r#"<participant typeCode="CSM"><participantRole classCode="MANU"><playingEntity classCode="MMAT">
+  <code {attrs} codeSystem="2.16.840.1.113883.6.96" displayName="Latex"/>
+</playingEntity></participantRole></participant>"#
+            )
+        };
+        let (out, report) = run(&document(
+            ACTIVE,
+            &observation("", "", "414285001", &allergen(""), ""),
+        ));
+        assert_eq!(out[0]["code"], json!({ "text": "Latex" }));
+        assert_eq!(codes(&report), ["coding.display.text-only"]);
+
+        // A nullFlavor that says there is no value keeps the data-absent-reason.
+        let (out, report) = run(&document(
+            ACTIVE,
+            &observation("", "", "414285001", &allergen(r#"nullFlavor="UNK""#), ""),
+        ));
+        assert_eq!(
+            out[0]["code"]["extension"][0]["valueCode"],
+            json!("unknown")
+        );
+        assert!(out[0]["code"].get("text").is_none());
+        assert_eq!(codes(&report), ["coding.null-flavor.display-dropped"]);
+    }
+
+    #[test]
     fn concern_without_observation_makes_nothing() {
         let (out, report) = run(&document(ACTIVE, ""));
         assert!(out.is_empty());
