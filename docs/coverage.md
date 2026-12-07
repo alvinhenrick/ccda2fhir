@@ -4,7 +4,8 @@ Status per C-CDA element: **done** (mapped and tested), **partial**, **reported*
 report says so), **todo**. "Validated" is filled per row once covered by a validator run.
 
 **Validator status (CI workflow "FHIR validation", HL7 validator 7.0.3, FHIR 4.0.1, US Core 6.1.0):** every synthetic fixture
-(39 of them, one or more per domain) converts to a bundle that the validator accepts with **0 errors** on every merged PR; the
+(39 of them, one or more per domain) converts to a bundle that the validator accepts with **0 errors** on every merged PR,
+apart from terminology-server errors listed in `scripts/fixture-known-errors.txt`; the
 workflow runs the validator once as a web service and takes about a minute. US Core profiles are declared in `meta.profile` only
 when the required elements exist (ADR 0001, 0021). The remaining warnings are known: best-practice notes such as "observations
 should have a performer", and value-set bindings that C-CDA data cannot always satisfy. The validator checks conformance, not

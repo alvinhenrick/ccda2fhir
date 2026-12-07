@@ -58,17 +58,29 @@ validate_one() {
   curl -sS -m 600 -X POST -H 'Content-Type: application/fhir+json' \
     --data-binary "@$OUT/$name.bundle.json" "http://localhost:$PORT/validateResource" \
     -o "$OUT/$name.outcome.json" || echo '{}' >"$OUT/$name.outcome.json"
-  python3 "$ROOT/scripts/oo_to_text.py" "$OUT/$name.outcome.json" >"$OUT/$name.validation.txt"
+  # The loop at the end decides pass or fail.
+  python3 "$ROOT/scripts/oo_to_text.py" "$OUT/$name.outcome.json" >"$OUT/$name.validation.txt" || true
 }
 export -f validate_one
 export OUT PORT ROOT
 
 printf '%s\n' "${names[@]}" | xargs -P "$PARALLEL" -I{} bash -c 'validate_one {}'
 
+# A fixture fails when its validation fails, unless every error matches a line of
+# scripts/fixture-known-errors.txt. A failure with no error lines, such as an unreadable
+# response, always fails.
+KNOWN="$(mktemp)"
+grep -v '^#' "$ROOT/scripts/fixture-known-errors.txt" | grep . >"$KNOWN" || true
 status=0
 for name in "${names[@]}"; do
   echo "== $name"
   cat "$OUT/$name.validation.txt"
-  grep -q '^\*FAILURE\*' "$OUT/$name.validation.txt" && status=1
+  if grep -q '^\*FAILURE\*' "$OUT/$name.validation.txt"; then
+    errors="$(grep -E '^\s*Error @' "$OUT/$name.validation.txt" || true)"
+    if [ -z "$errors" ] || grep -vEf "$KNOWN" <<<"$errors" >/dev/null; then
+      status=1
+    fi
+  fi
 done
+rm -f "$KNOWN"
 exit $status

@@ -15,3 +15,7 @@ Unknown code '54522-8' in the CodeSystem 'http://snomed.info/sct'
 Unknown code '57113-1' in the CodeSystem 'http://loinc.org'
 Unknown code 'C-CDAV2-DDN' in the CodeSystem 'http://loinc.org'
 OxygenSatCode: magic LOINC code 2708-6 required
+# The examples send the HCPCS codes G8704 and S9470 under CDT's OID, named "HCPCS". The converter
+# keeps the OID the document gives.
+Unknown code 'G8704' in the CodeSystem 'http://www.ada.org/cdt'
+Unknown code 'S9470' in the CodeSystem 'http://www.ada.org/cdt'
