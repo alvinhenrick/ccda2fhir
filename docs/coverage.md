@@ -4,7 +4,8 @@ Status per C-CDA element: **done** (mapped and tested), **partial**, **reported*
 report says so), **todo**. "Validated" is filled per row once covered by a validator run.
 
 **Validator status (CI workflow "FHIR validation", HL7 validator 7.0.3, FHIR 4.0.1, US Core 6.1.0):** every synthetic fixture
-(39 of them, one or more per domain) converts to a bundle that the validator accepts with **0 errors** on every merged PR; the
+(39 of them, one or more per domain) converts to a bundle that the validator accepts with **0 errors** on every merged PR,
+apart from terminology-server errors listed in `scripts/fixture-known-errors.txt`; the
 workflow runs the validator once as a web service and takes about a minute. US Core profiles are declared in `meta.profile` only
 when the required elements exist (ADR 0001, 0021). The remaining warnings are known: best-practice notes such as "observations
 should have a performer", and value-set bindings that C-CDA data cannot always satisfy. The validator checks conformance, not
@@ -107,6 +108,7 @@ silently.
 | `doseQuantity` (IVL) | not supported by target (IG) | reported, on purpose | `dose_range_and_an_empty_reaction_are_reported` | Immunization has one `doseQuantity`; a range would be a guess |
 | `administrationUnitCode` | not supported by target (IG) | n/a | | |
 | Material `code` | `vaccineCode` | done | `missing_vaccine_is_marked_unknown_with_a_warning` | |
+| Material `name` | `vaccineCode.text` when the code gives none (ADR 0080) | done | `a_material_name_names_the_vaccine` | |
 | `lotNumberText` | `lotNumber` | done | `completed_immunization_follows_the_ig` | |
 | `manufacturerOrganization` | `manufacturer` (Organization) | done | same | |
 | `performer` | `performer` (function AP) | done | same | |
@@ -142,6 +144,7 @@ See `docs/decisions/0005-medications.md` for the rules and the deliberate differ
 | Instruction | `dosageInstruction.patientInstruction` | done | golden | |
 | `precondition` | `asNeededBoolean` (IG: not supported) | done, differs | `messages_never_contain_document_values` | |
 | Consumable code | `medicationCodeableConcept` | done | golden | |
+| Consumable name | `medicationCodeableConcept.text` when the code gives none (ADR 0080) | done | `a_material_name_is_the_text_of_a_drug_code_that_gives_none` | |
 | Consumable with manufacturer | `Medication` + `medicationReference` | done | `manufacturer_makes_a_medication_resource` | |
 | Indication | `reasonCode` | done | golden | |
 | `performer` | `performer` (first only) | done | golden | |

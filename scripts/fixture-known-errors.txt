@@ -1,0 +1,6 @@
+# Validator errors on the fixtures that are not converter bugs. One extended regular expression
+# (grep -E) per line, matched against each "Error @" line of a fixture's validation output.
+# The terminology servers hold SOPT only as a definition without its codes (content
+# "not-present"), so every SOPT code, valid or not, comes back unknown. Remove this line once
+# SOPT codes resolve again.
+Unknown code '[^']*' in the CodeSystem 'https://nahdo.org/sopt'
