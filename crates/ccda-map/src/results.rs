@@ -12,6 +12,7 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind};
 use ccda_terminology::LoincClass;
 use serde_json::{json, Map, Value};
 
+use crate::interval::point_of;
 use crate::observation::{apply_performer, base, category, insert_effective, insert_span, status};
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
@@ -174,15 +175,17 @@ fn report(org: &Statement, ctx: &mut Context, out: &mut Vec<Value>) {
     }
     insert_effective(&mut r, org, ctx);
     if !r.contains_key("effectiveDateTime") && !r.contains_key("effectivePeriod") {
-        insert_span(&mut r, &members);
+        insert_span(&mut r, &members, ctx.report);
     }
     // `issued` is an instant. The report has no such time in C-CDA, so use the latest author
     // time, else the end of the effective time, when either reaches the second with an offset.
     let author_time = org
         .authors
         .iter()
-        .filter_map(|a| a.time.as_deref())
-        .filter_map(|t| map_datetime(t, ctx.report))
+        .filter_map(|a| {
+            let t = point_of(a.time.as_ref()?, ctx.report)?;
+            map_datetime(t, ctx.report)
+        })
         .filter(|t| t.contains('T'))
         .max();
     let effective_end = r
@@ -281,6 +284,100 @@ mod tests {
         assert_eq!(report["effectivePeriod"]["start"], "2024-01-01");
         assert_eq!(report["effectivePeriod"]["end"], "2024-01-02");
         assert_eq!(kind(&out, "Observation").len(), 2);
+    }
+
+    #[test]
+    fn the_span_of_the_observations_compares_instants() {
+        let pq = r#"<value xsi:type="PQ" value="17.2" unit="g/dL"/>"#;
+        // 23:00 at -05:00 is 04:00 UTC the next day, after 01:00 UTC.
+        let m = member("718-7", "completed", pq, "202401012300-0500")
+            + &member("6690-2", "completed", pq, "202401020100+0000");
+        let (out, _) = run(&doc(r#"<statusCode code="completed"/>"#, &m));
+        assert_eq!(
+            kind(&out, "DiagnosticReport")[0]["effectivePeriod"],
+            json!({ "start": "2024-01-02T01:00:00+00:00", "end": "2024-01-01T23:00:00-05:00" })
+        );
+    }
+
+    #[test]
+    fn a_span_of_mixed_precision_shares_one() {
+        let pq = r#"<value xsi:type="PQ" value="17.2" unit="g/dL"/>"#;
+        let m = member("718-7", "completed", pq, "20240101")
+            + &member("6690-2", "completed", pq, "202401011000-0500");
+        let (out, report) = run(&doc(r#"<statusCode code="completed"/>"#, &m));
+        assert_eq!(
+            kind(&out, "DiagnosticReport")[0]["effectivePeriod"],
+            json!({ "start": "2024-01-01", "end": "2024-01-01" })
+        );
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "interval.precision.reduced"));
+    }
+
+    #[test]
+    fn specimen_collection_is_a_time_or_a_period() {
+        let collection = |time: &str| {
+            let organizer = format!(
+                r#"<statusCode code="completed"/>
+<specimen typeCode="SPC"><specimenRole classCode="SPEC"><id root="1.2.3" extension="S-1"/><specimenPlayingEntity><code code="122575003" codeSystem="2.16.840.1.113883.6.96"/></specimenPlayingEntity></specimenRole></specimen>
+<component><procedure classCode="PROC" moodCode="EVN"><code code="17636008" codeSystem="2.16.840.1.113883.6.96"/>{time}</procedure></component>"#
+            );
+            let m = member(
+                "718-7",
+                "completed",
+                r#"<value xsi:type="PQ" value="17.2" unit="g/dL"/>"#,
+                "20240101",
+            );
+            let d = ccda_model::parse(doc(&organizer, &m).as_bytes()).unwrap();
+            let mut report = Report::default();
+            let mut ctx = Context::new(&BuiltinTerminology, &mut report, "doc");
+            map_results(&d, &mut ctx);
+            let specimen = ctx
+                .take_extra()
+                .into_iter()
+                .find(|r| r["resourceType"] == "Specimen")
+                .unwrap();
+            (specimen["collection"].clone(), report)
+        };
+        let (point, _) = collection(r#"<effectiveTime value="202401010900-0500"/>"#);
+        assert_eq!(
+            point,
+            json!({ "collectedDateTime": "2024-01-01T09:00:00-05:00" })
+        );
+        let (interval, report) = collection(
+            r#"<effectiveTime><low value="202401010900-0500"/><high value="202401010915-0500"/></effectiveTime>"#,
+        );
+        assert_eq!(
+            interval,
+            json!({ "collectedPeriod": {
+                "start": "2024-01-01T09:00:00-05:00",
+                "end": "2024-01-01T09:15:00-05:00"
+            } })
+        );
+        assert!(report
+            .issues
+            .iter()
+            .all(|i| i.code != "interval.end.unsupported"));
+    }
+
+    #[test]
+    fn a_lone_center_is_the_observation_time() {
+        let m = member(
+            "718-7",
+            "completed",
+            r#"<value xsi:type="PQ" value="17.2" unit="g/dL"/>"#,
+            "20240101",
+        )
+        .replace(
+            r#"<effectiveTime value="20240101"/>"#,
+            r#"<effectiveTime><center value="20240101"/></effectiveTime>"#,
+        );
+        let (out, _) = run(&doc(r#"<statusCode code="completed"/>"#, &m));
+        assert_eq!(
+            kind(&out, "Observation")[0]["effectiveDateTime"],
+            "2024-01-01"
+        );
     }
 
     #[test]

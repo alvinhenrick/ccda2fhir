@@ -8,6 +8,7 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, register_organization, register_practitioner, AuthorFields};
+use crate::interval::{ends, omit_participation_time, period, point_value};
 use crate::util::nested;
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
@@ -162,6 +163,7 @@ fn map_activity(s: &Statement, ctx: &mut Context) -> Value {
                 .and_then(|org| register_organization(org, ctx))
         });
         if let Some(reference) = actor {
+            omit_participation_time(performer.time.as_ref(), ctx.report);
             let entry = json!({ "actor": { "reference": reference } });
             if !performers.contains(&entry) {
                 performers.push(entry);
@@ -172,12 +174,13 @@ fn map_activity(s: &Statement, ctx: &mut Context) -> Value {
         r.insert("performer".into(), json!(performers));
     }
 
-    if let Some(reference) = s
+    if let Some((p, reference)) = s
         .participants
         .iter()
         .filter(|p| p.type_code.as_deref() == Some("LOC"))
-        .find_map(|p| crate::location::register_location(p, ctx))
+        .find_map(|p| Some((p, crate::location::register_location(p, ctx)?)))
     {
+        omit_participation_time(p.time.as_ref(), ctx.report);
         r.insert("location".into(), json!({ "reference": reference }));
     }
 
@@ -228,11 +231,11 @@ fn map_activity(s: &Statement, ctx: &mut Context) -> Value {
     Value::Object(r)
 }
 
-/// `performedDateTime` from the point value, or `performedPeriod` from the interval; a data
-/// absent reason when there is no time at all (the IG's rule).
+/// `performedDateTime` from the value (or a lone center), else `performedPeriod` from the
+/// interval; a data absent reason when there is no time at all (the IG's rule).
 fn performed(r: &mut Map<String, Value>, s: &Statement, ctx: &mut Context) {
     let time = s.effective_time.as_ref();
-    if let Some(raw) = time.and_then(|t| t.value.as_deref()) {
+    if let Some(raw) = time.and_then(|t| point_value(t, ctx.report)) {
         if let Some(d) = map_datetime(raw, ctx.report) {
             r.insert("performedDateTime".into(), json!(d));
             return;
@@ -240,20 +243,9 @@ fn performed(r: &mut Map<String, Value>, s: &Statement, ctx: &mut Context) {
         r.insert("_performedDateTime".into(), dar("UNK", ctx));
         return;
     }
-    let mut period = Map::new();
-    for (key, point) in [
-        ("start", time.and_then(|t| t.low.as_ref())),
-        ("end", time.and_then(|t| t.high.as_ref())),
-    ] {
-        if let Some(d) = point
-            .and_then(|p| p.value.as_deref())
-            .and_then(|raw| map_datetime(raw, ctx.report))
-        {
-            period.insert(key.into(), json!(d));
-        }
-    }
-    if !period.is_empty() {
-        r.insert("performedPeriod".into(), Value::Object(period));
+    let (start, end) = time.map_or((None, None), |t| ends(t, map_datetime, ctx.report));
+    if let Some(period) = period(start, end, ctx.report) {
+        r.insert("performedPeriod".into(), period);
         return;
     }
     let nf = time
@@ -387,6 +379,47 @@ mod tests {
         assert_eq!(out[0]["resourceType"], "Observation");
         assert_eq!(out[0]["category"][0]["coding"][0]["code"], "procedure");
         assert_eq!(out[0]["status"], "final");
+    }
+
+    #[test]
+    fn a_value_is_the_time_even_beside_the_interval() {
+        // The IG: performedDateTime when the value is populated, else performedPeriod.
+        for parts in [r#"<high value="20240105"/>"#, r#"<low value="20240101"/>"#] {
+            let (out, report) = run(&doc(
+                "procedure",
+                PROC,
+                "",
+                &format!(
+                    r#"<statusCode code="completed"/><effectiveTime value="20240102">{parts}</effectiveTime>"#
+                ),
+            ));
+            assert_eq!(out[0]["performedDateTime"], "2024-01-02");
+            assert!(out[0].get("performedPeriod").is_none());
+            assert!(report
+                .issues
+                .iter()
+                .any(|i| i.code == "interval.end.unsupported"));
+        }
+    }
+
+    #[test]
+    fn the_time_of_a_location_is_reported() {
+        let location = r#"<participant typeCode="LOC"><time><low value="20240101"/></time>
+  <participantRole classCode="SDLOC"><templateId root="2.16.840.1.113883.10.20.22.4.32"/>
+    <id root="1.2.3" extension="LOC-1"/>
+    <playingEntity classCode="PLC"><name>Example Clinic</name></playingEntity>
+  </participantRole></participant>"#;
+        let (out, report) = run(&doc(
+            "procedure",
+            PROC,
+            "",
+            &format!(r#"<statusCode code="completed"/><effectiveTime value="2024"/>{location}"#),
+        ));
+        assert!(out[0]["location"]["reference"].is_string());
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "participant.time.unsupported"));
     }
 
     #[test]

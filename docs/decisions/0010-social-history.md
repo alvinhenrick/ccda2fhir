@@ -10,3 +10,6 @@ Status: accepted. Source: IG page "CF-social".
 - Profile claims: smoking status, pregnancy status and intent need a coded value and a single date; any other social
   observation with a value claims `us-core-simple-observation`.
 - Birth sex and gender identity are Patient extensions and wait for the fuller Patient mapper.
+
+Since ADR 0079 a lone center counts as a value, and a part the time leaves out is reported. An intent's time is its low
+first, as the IG's pregnancy intention row maps it, and then the order above.

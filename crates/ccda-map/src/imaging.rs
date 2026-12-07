@@ -7,6 +7,7 @@
 use ccda_model::{ClinicalDocument, Statement, StatementKind};
 use serde_json::{json, Map, Value};
 
+use crate::interval::point_of;
 use crate::nullflavor::data_absent_reason_extension;
 use crate::{map_datetime, Context};
 
@@ -97,11 +98,7 @@ fn study(s: &Statement, ctx: &mut Context) -> Option<Value> {
     if let Some(started) = s
         .effective_time
         .as_ref()
-        .and_then(|t| {
-            t.value
-                .as_deref()
-                .or(t.low.as_ref().and_then(|l| l.value.as_deref()))
-        })
+        .and_then(|t| point_of(t, ctx.report))
         .and_then(|v| map_datetime(v, ctx.report))
     {
         r.insert("started".into(), json!(started));

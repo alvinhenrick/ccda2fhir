@@ -7,6 +7,7 @@
 use ccda_model::{ClinicalDocument, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Value};
 
+use crate::interval::{point_of, point_value};
 use crate::observation::{apply_performer, base, category};
 use crate::util::nested;
 use crate::{map_datetime, Context};
@@ -135,20 +136,31 @@ fn pregnancy(s: &Statement, ctx: &mut Context) -> Value {
         json!({ "coding": [{ "system": LOINC_URI, "code": code, "display": display }] }),
     );
 
-    // FHIR allows one time: the first populated of value, low, high, then author time.
+    // FHIR allows one time. A pregnancy status takes the first populated of value, low, high, then
+    // author time; an intention its low, else as a status (the IG's orders). A lone center counts
+    // as a value.
     let t = s.effective_time.as_ref();
     let candidates = [
-        t.and_then(|t| t.value.as_deref()),
-        t.and_then(|t| t.low.as_ref())
-            .and_then(|p| p.value.as_deref()),
+        t.and_then(|t| {
+            if intent {
+                point_of(t, ctx.report)
+            } else {
+                point_value(t, ctx.report).or_else(|| point_of(t, ctx.report))
+            }
+        }),
         t.and_then(|t| t.high.as_ref())
             .and_then(|p| p.value.as_deref()),
-        s.authors.iter().find_map(|a| a.time.as_deref()),
     ];
     if let Some(d) = candidates
         .into_iter()
         .flatten()
         .find_map(|raw| map_datetime(raw, ctx.report))
+        .or_else(|| {
+            s.authors
+                .iter()
+                .find_map(|a| a.time.as_ref().and_then(|t| point_of(t, ctx.report)))
+                .and_then(|raw| map_datetime(raw, ctx.report))
+        })
     {
         r.insert("effectiveDateTime".into(), json!(d));
     }
@@ -251,6 +263,36 @@ mod tests {
         assert_eq!(out[0]["code"]["coding"][0]["code"], "82810-3");
         assert_eq!(out[0]["effectiveDateTime"], "2024-09-01");
         assert_eq!(out[0]["component"][0]["valueDateTime"], "2024-12-01");
+    }
+
+    #[test]
+    fn a_pregnancy_time_is_the_value_before_the_low() {
+        // The IG: the first populated of value, low, high, then author time.
+        let body = r#"<code code="82810-3" codeSystem="2.16.840.1.113883.6.1"/>
+<effectiveTime value="20240102"><low value="20240101"/></effectiveTime>
+<value xsi:type="CD" code="77386006" codeSystem="2.16.840.1.113883.6.96"/>"#;
+        let (out, report) = run(&doc(PREGNANCY, "", body));
+        assert_eq!(out[0]["effectiveDateTime"], "2024-01-02");
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "interval.end.unsupported"));
+    }
+
+    #[test]
+    fn a_pregnancy_intention_time_is_its_low() {
+        // The IG's pregnancy intention row maps the low alone.
+        let body = r#"<code code="ASSERTION" codeSystem="2.16.840.1.113883.5.4"/>
+<effectiveTime value="20240102"><low value="20240101"/></effectiveTime>
+<value xsi:type="CD" code="454381000124105" codeSystem="2.16.840.1.113883.6.96"/>"#;
+        let xml = doc(PREGNANCY, "", body).replace(r#"moodCode="EVN""#, r#"moodCode="INT""#);
+        let (out, report) = run(&xml);
+        assert_eq!(out[0]["code"]["coding"][0]["code"], "86645-9");
+        assert_eq!(out[0]["effectiveDateTime"], "2024-01-01");
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "interval.value.unsupported"));
     }
 
     #[test]

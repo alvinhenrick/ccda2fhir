@@ -266,4 +266,43 @@ mod tests {
         assert_eq!(a.bundle.to_json(), b.bundle.to_json());
         assert_eq!(a.bundle.to_json()["type"], json!("collection"));
     }
+
+    /// The Composition's `date` and the report codes when the document time is `value`.
+    fn composition_date(value: &str) -> (serde_json::Value, Vec<&'static str>) {
+        let xml = SAMPLE.replace(
+            "  <recordTarget>",
+            &format!("  <effectiveTime value=\"{value}\"/>\n  <recordTarget>"),
+        );
+        let conversion = convert(xml.as_bytes(), &Options::default()).unwrap();
+        let json = conversion.bundle.to_json();
+        let composition = json["entry"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["resource"])
+            .find(|r| r["resourceType"] == "Composition")
+            .unwrap();
+        let codes = conversion.report.issues.iter().map(|i| i.code).collect();
+        (composition["date"].clone(), codes)
+    }
+
+    #[test]
+    fn a_document_time_with_a_colon_in_its_offset_dates_the_composition() {
+        let (date, codes) = composition_date("20240305101500+00:00");
+        assert_eq!(date, "2024-03-05T10:15:00+00:00");
+        assert!(codes.contains(&"timestamp.normalized"));
+        assert!(!codes.contains(&"composition.date.missing"));
+        assert!(!codes.contains(&"timestamp.invalid"));
+    }
+
+    #[test]
+    fn a_document_time_written_with_dashes_dates_the_composition() {
+        let (date, codes) = composition_date("2024-03-05 10:15:00.123456");
+        // No offset, so only the date is kept, as for TS.
+        assert_eq!(date, "2024-03-05");
+        assert!(codes.contains(&"timestamp.normalized"));
+        assert!(codes.contains(&"timestamp.time-dropped.no-offset"));
+        assert!(!codes.contains(&"composition.date.missing"));
+        assert!(!codes.contains(&"timestamp.invalid"));
+    }
 }

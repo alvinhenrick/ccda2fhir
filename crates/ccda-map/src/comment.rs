@@ -11,6 +11,7 @@ use ccda_model::{ClinicalDocument, Statement};
 use serde_json::{json, Value};
 
 use crate::health_concern::keys;
+use crate::interval::point_of;
 use crate::{map_datetime, map_identifier, Context, Report};
 
 const COMMENT_ACTIVITY: &str = "2.16.840.1.113883.10.20.22.4.64";
@@ -57,7 +58,8 @@ fn annotation(comment: &Statement, ctx: &mut Context) -> Option<Value> {
         }
         if let Some(t) = author
             .time
-            .as_deref()
+            .as_ref()
+            .and_then(|t| point_of(t, ctx.report))
             .and_then(|t| map_datetime(t, ctx.report))
         {
             a["time"] = json!(t);

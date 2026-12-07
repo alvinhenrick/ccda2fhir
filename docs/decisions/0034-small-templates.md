@@ -13,3 +13,5 @@ Status: accepted
 ## Consequences
 
 Golden `small_templates` and the two changed plan goldens pass the HL7 validator.
+
+Since ADR 0078 the instant test applies to each end of an appointment's time.

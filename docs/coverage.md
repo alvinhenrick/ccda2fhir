@@ -11,6 +11,26 @@ when the required elements exist (ADR 0001, 0021). The remaining warnings are kn
 should have a performer", and value-set bindings that C-CDA data cannot always satisfy. The validator checks conformance, not
 coverage: US Core "must support" completeness is tracked in `docs/uscdi.md`.
 
+**Time intervals:** every `IVL_TS` is read the same way (ADR 0079). A `width` gives the end its `low` or `high` lacks,
+or both ends around a `center`; a width or center that places nothing is reported (`interval.width.unsupported`,
+`interval.center.unsupported`). A `Period` that would end before it starts keeps its start, and its end is omitted and
+reported (`interval.reversed`, FHIR per-1). A `Period` whose ends FHIRPath cannot order, written to different precisions
+and alike as far as the coarser goes, is cut to the coarser precision and reported (`interval.precision.reduced`). An
+element that holds one time takes the `low`, `value` or `center`, and reports an end it cannot keep
+(`interval.end.unsupported`); one that holds a time or a `Period` takes its `value`, else a lone `center`, as the time,
+and reports the parts beside the value. In a `Period` or a date, a `value` beside a `high` or `width` is the start, and
+one beside a different `low` is reported (`interval.value.unsupported`). An author's time is read the same way, so an
+interval keeps its start. A performer's, participant's or telecom's own interval is that element's `period`; where FHIR
+has no time for the participation, the time is reported (`participant.time.unsupported`). Tests:
+`instants_compare_in_utc_and_dates_as_written`, `width_gives_the_missing_end`,
+`a_center_that_places_no_ends_is_reported`, `a_reversed_period_keeps_its_start`,
+`period_ends_fhirpath_cannot_order_share_one_precision`,
+`a_value_beside_the_parts_is_the_start_unless_a_low_is_given`, `a_value_is_the_time_even_beside_the_interval`,
+`reversed_intervals_never_end_before_they_start`, `interval_ends_of_mixed_precision_share_one`,
+`interval_width_and_center_are_never_dropped_silently`, `participation_times_are_never_dropped_silently`,
+`an_interval_value_beside_its_parts_is_never_dropped_silently`,
+`a_time_of_signing_written_as_an_interval_keeps_its_start`.
+
 **Known gaps (everything else in this file is done or deliberately reported).** Each is reported by the converter, never dropped
 silently.
 
@@ -31,7 +51,7 @@ silently.
 | Section LOINC code | `category` (CF-ProblemCategory) | done | `category_follows_the_section_code` | |
 | Observation `code` | `category` | map not feasible (IG) | | |
 | `effectiveTime/low` | `onsetDateTime` (+ DAR for nullFlavor) | done | `unknown_onset_becomes_a_data_absent_reason` | |
-| `effectiveTime/high` | `abatementDateTime` (+ DAR for UNK) | done | `unknown_end_date_becomes_a_data_absent_reason` | |
+| `effectiveTime/high` | `abatementDateTime` (+ DAR for UNK), or `low` plus `width` (ADR 0079) | done | `unknown_end_date_becomes_a_data_absent_reason`, `a_width_gives_the_abatement_date` | |
 | `value` | `code` | done | `missing_or_empty_values_are_reported_not_fatal` | |
 | `negationInd` | `verificationStatus = refuted` | done | `negation_means_refuted` | |
 | Problem Status value | `clinicalStatus` (CF-ProblemStatus) | done | `every_problem_status_in_the_ig_map` | |
@@ -81,7 +101,7 @@ silently.
 | `negationInd` | `status = not-done` | done | `status_follows_negation_then_the_ig_map` | |
 | `statusCode` | `status` (CF-ImmunizationStatus) | done | same | |
 | `id` | `identifier` | done | `completed_immunization_follows_the_ig` | |
-| `effectiveTime` (value or low) | `occurrenceDateTime` (DAR if absent) | done | `occurrence_uses_low_of_an_interval_or_a_data_absent_reason` | |
+| `effectiveTime` (value, low or center) | `occurrenceDateTime` (DAR if absent); an end it cannot hold is reported (ADR 0079) | done | `occurrence_uses_low_of_an_interval_or_a_data_absent_reason`, `an_end_the_occurrence_cannot_hold_is_reported` | |
 | `repeatNumber` | `protocolApplied.doseNumberPositiveInt` | done | `invalid_dose_number_is_reported` | |
 | `routeCode`, `approachSiteCode` | `route`, `site` | done | `completed_immunization_follows_the_ig` | |
 | `doseQuantity` (PQ) | `doseQuantity` | done | same | |
@@ -110,9 +130,13 @@ See `docs/decisions/0005-medications.md` for the rules and the deliberate differ
 | `statusCode` | `status` (CF-MedicationStatus) | done | `status_map_follows_the_ig` | |
 | `moodCode` INT / EVN | `intent` order / plan | done | `intent_follows_mood` | |
 | `negationInd` | `doNotPerform` (not in IG) | done | `negation_sets_do_not_perform` | |
-| `effectiveTime` IVL_TS | `timing.repeat.boundsPeriod` | done | golden | |
-| `effectiveTime` PIVL_TS | `timing.repeat.period/periodMax/periodUnit` | done | `period_and_range` | |
-| `effectiveTime` EIVL_TS | `timing.repeat.when/offset` | done | `offset_must_be_whole_minutes` | |
+| `effectiveTime` IVL_TS | `timing.repeat.boundsPeriod`; a `width` alone is `boundsDuration`, one beside an end gives the other end (ADR 0077, 0079) | done | golden, `interval_width_is_a_bounds_duration_or_the_end_of_its_period`, `a_reversed_interval_keeps_its_start` | |
+| `effectiveTime` PIVL_TS | `timing.repeat.period/periodMax/periodUnit`, a range's ends in one unit; kept over an event (tim-3, ADR 0077); an unusable period is reported | done | `period_and_range`, `period_range_ends_share_a_unit`, `period_is_kept_over_an_event`, `unusable_period_is_reported` | |
+| `effectiveTime` PIVL_TS `phase` | `timing.repeat.timeOfDay` for whole-day periods, `dayOfWeek` for weekly ones, `duration/durationUnit` from its width; the rest is reported (tim-10, ADR 0077) | done | `phase_gives_the_time_of_day_weekday_and_duration` | |
+| `effectiveTime` PIVL_TS `institutionSpecified` | `timing.repeat.frequency/frequencyMax` per day ("TID" is 3 / 1 / d, ADR 0077) | done | `institution_specified_period_is_a_frequency_per_day` | |
+| `effectiveTime` of another type (SXPR_TS, SXCM_TS, PPD_TS, `_PPD_` variants), or operator E, H or P | not mapped | reported (warning, ADR 0077) | `unsupported_timing_is_a_warning` | |
+| `effectiveTime` EIVL_TS | `timing.repeat.when` (EventTiming codes only) and `offset` in whole minutes; an offset FHIR cannot hold is reported (ADR 0077) | done | `event_codes_follow_the_event_timing_binding`, `blank_event_gives_no_when`, `offset_is_converted_to_whole_minutes`, `negative_offset_is_reported_as_negative`, `offset_range_keeps_its_low_and_reports_a_different_high`, `offset_needs_an_event_other_than_a_plain_meal` | |
+| A second `effectiveTime` of the same kind | replaces the first, reported (ADR 0077) | done | `a_later_effective_time_of_the_same_kind_replaces_the_earlier_one` | |
 | `repeatNumber` | `timing.repeat.count` (INT only) | done | `repeat_number_is_a_count_for_orders_only` | |
 | `routeCode`, `doseQuantity`, dose range, `rateQuantity` | `route`, `doseAndRate` | done | golden | |
 | `maxDoseQuantity` | `maxDosePerPeriod` (IG: maxDosePerAdministration) | done, differs | golden | |
@@ -153,7 +177,7 @@ See `docs/decisions/0007-results.md`.
 | C-CDA | FHIR | Status | Test | Validated |
 |---|---|---|---|---|
 | Organizer `id`, `code`, `statusCode` | DiagnosticReport `identifier`, `code`, `status` | done | `organizer_is_a_report_that_lists_its_observations` | |
-| Organizer `effectiveTime` | `effective[x]` (span of members if missing) | done | same | |
+| Organizer `effectiveTime` | `effective[x]` (span of members if missing, compared as instants, ADR 0079); a lone `center` is `effectiveDateTime` | done | same, `the_span_of_the_observations_compares_instants`, `a_lone_center_is_the_observation_time` | |
 | Result Observations | `result` references + Observations | done | golden `results` | |
 | Observation `value` by type | `value[x]` / `dataAbsentReason` | done | `value_types_map_to_value_elements` | |
 | `interpretationCode`, `methodCode`, `targetSiteCode` | `interpretation`, `method`, `bodySite` | done | golden | |
@@ -193,9 +217,9 @@ See `docs/decisions/0009-encounters.md`.
 | `code` (v3 ActCode, or CPT E/M range) | `class` | done | `cpt_gives_class_and_stays_in_type`, `act_code_gives_class_and_leaves_type` | |
 | `code` (the rest) | `type` | done | same | |
 | `statusCode` / `effectiveTime` | `status` (time first, CF-EncounterStatus otherwise) | done | `time_decides_status_unless_the_status_code_says_otherwise` | |
-| `effectiveTime` | `period` | done | `point_time_is_a_period_with_both_ends` | |
+| `effectiveTime` | `period`; a `width` gives the missing end, a reversed one keeps its start (ADR 0079) | done | `point_time_is_a_period_with_both_ends`, `width_gives_the_end_and_a_reversed_period_loses_it` | |
 | `sdtc:dischargeDispositionCode` | `hospitalization.dischargeDisposition` | done | `discharge_disposition_is_read_from_the_sdtc_element` | |
-| `performer` | `participant.individual` | done (function code todo) | golden | |
+| `performer` | `participant.individual`; its `time` is `participant.period` (ADR 0079) | done (function code todo) | golden, `participant_and_location_times_are_their_periods` | |
 | Indication | `reasonCode`, and `reasonReference` to the Condition or Observation with the same id | done (ADR 0050, 0062) | golden `reasons` | |
 | Encounter Diagnosis | Condition (encounter-diagnosis) + `diagnosis.condition` | done | `encounter_diagnoses_become_conditions_linked_both_ways` | |
 | Location participant | `location` | done (ADR 0018) | golden | |
@@ -226,7 +250,7 @@ See `docs/decisions/0011-patient-demographics.md`.
 |---|---|---|---|---|
 | `id` | `identifier` | done | `maps_identifiers_name_gender_and_birth_date` | |
 | `name` (all, with use, prefix, suffix) | `name` | done | `names_addresses_and_telecoms_keep_their_parts_and_uses` | |
-| `addr`, `telecom` | `address`, `telecom` (system from the URI prefix) | done | same | |
+| `addr`, `telecom` | `address`, `telecom` (system from the URI prefix); a telecom's `useablePeriod` is its `period` (ADR 0079) | done | same, `a_telecom_useable_period_is_its_period` | |
 | `administrativeGenderCode` | `gender` | done | `gender_follows_the_ig_concept_map` | |
 | `birthTime` | `birthDate` | done | `invalid_birth_time_is_omitted_with_a_warning` | |
 | `maritalStatusCode` | `maritalStatus` | done | `language_marital_status_and_guardian` | |
@@ -282,7 +306,7 @@ See `docs/decisions/0014-goals.md`.
 | Goal `text`, with no usable code or value | `description.text` | done (ADR 0074) | `a_goal_with_only_text_is_described_by_it` | |
 | No usable code, value or text | `description` from the data-absent-reason code system | done (ADR 0074) | `a_goal_with_nothing_to_describe_it_is_marked_absent`, `an_absent_description_keeps_the_reason_the_document_gives` | `goal.description.missing` |
 | `statusCode` | `lifecycleStatus` | done | `status_map` | |
-| `effectiveTime` | `startDate`, `target.dueDate` | done | `dates_become_start_and_target` | |
+| `effectiveTime` | `startDate`, `target.dueDate`; a `width` alone is `target.dueDuration` (ADR 0079) | done | `dates_become_start_and_target`, `a_width_is_the_due_date_or_the_time_the_goal_has` | |
 | `author` | `expressedBy`, Provenance | done | | |
 | Progress Toward Goal (4.110) | `achievementStatus` (the document's code or text, not guessed into an R4 code) | done (ADR 0048) | `progress_and_priority_are_mapped`, golden `goals` | |
 | Goal target | `target` | done (ADR 0014) | golden `goals` | |
@@ -314,7 +338,7 @@ See `docs/decisions/0016-care-team.md`.
 | `statusCode` | `status` | done | `status_map_and_fallback` | |
 | Member performer | `participant.member` (Practitioner) | done | same as first | |
 | Performer code | `participant.role` | done | same | |
-| Member effectiveTime | `participant.period` | done | same | |
+| Member effectiveTime | `participant.period`; the performer's `time` when the act has none (ADR 0079) | done | same, `the_performer_time_is_the_period_when_the_member_has_none` | |
 | Member role (the performer's role code) | `role` | done (ADR 0016) | `care_team` tests | |
 | `functionCode` (performer or act) | `role` (one; the specialty is the fallback) | done (ADR 0053) | `function_code_is_the_role_and_the_specialty_the_fallback`, golden `care-team` | |
 | Patient as a care team member | (none) | not mapped | | A relative on the team is mapped below; the patient has no C-CDA pattern. |
@@ -346,11 +370,11 @@ See `docs/decisions/0018-location-and-specimen.md`.
 | C-CDA | FHIR | Status | Test | Validated |
 |---|---|---|---|---|
 | Service Delivery Location (4.32) | `Location` | done | `named_location_is_created_once` | |
-| Location on an encounter | `Encounter.location` | done | golden `location-specimen` | |
+| Location on an encounter | `Encounter.location`; the participant's `time` is `period` (ADR 0079) | done | golden `location-specimen`, `participant_and_location_times_are_their_periods` | |
 | Location on a procedure | `Procedure.location` | done | | |
 | `specimenRole` | `Specimen` | done | `name_only_specimen_gets_text_type_and_subject` | |
 | Specimen `desc`, `quantity` | `note`, `collection.quantity` | done | `description_becomes_a_note` | |
-| Specimen Collection Procedure | `collection.bodySite`, `collectedDateTime` | done | golden | |
+| Specimen Collection Procedure | `collection.bodySite`, `collectedDateTime`, or `collectedPeriod` for an interval (ADR 0079) | done | golden, `specimen_collection_is_a_time_or_a_period` | |
 | Specimen on organizer / observation | `DiagnosticReport.specimen`, `Observation.specimen` | done | golden | |
 | Specimen Condition Observation (4.421) | `condition` | done (ADR 0054) | golden `location-specimen` | |
 | Location status, organization | `status`, `managingOrganization` | no source in C-CDA (ADR 0054) | | the Service Delivery Location role has no status or organization |
@@ -450,7 +474,7 @@ See `docs/decisions/0028-family-history.md`.
 | C-CDA | FHIR | Status | Test | Validated |
 |---|---|---|---|---|
 | Family History Organizer (4.45) | `FamilyMemberHistory` | done | golden `family_history` | |
-| Family History Observation (4.46) | `condition` (`code`, `onsetAge`, `contributedToDeath`) | done | golden `family_history` | |
+| Family History Observation (4.46) | `condition` (`code`, `onsetAge` or `onsetPeriod`, `contributedToDeath`) | done | golden `family_history`, `a_condition_time_is_the_onset_period_unless_an_age_is_given` | A time beside an onset age is reported (ADR 0079) |
 | Age Observation (4.31), Death Observation (4.47) | `onsetAge`, `contributedToDeath` | done | golden `family_history` | |
 | Negated family history | `note` + report | done | golden `family_history` | |
 
@@ -461,7 +485,7 @@ See `docs/decisions/0029-scales-and-supplies.md`.
 | C-CDA | FHIR | Status | Test | Validated |
 |---|---|---|---|---|
 | Assessment Scale Observation (4.69) + Supporting Observation (4.86) | panel `Observation` + member `Observation`s (`ordinalValue`) | done | golden `scales-supplies` | |
-| Non-Medicinal Supply Activity (4.50) | `Device` + `DeviceUseStatement` | done | golden `scales-supplies` | |
+| Non-Medicinal Supply Activity (4.50) | `Device` + `DeviceUseStatement` (`timingDateTime` or `timingPeriod`, ADR 0079) | done | golden `scales-supplies`, `supply_time_is_a_point_or_a_period` | |
 
 ## Header participants
 
@@ -470,8 +494,8 @@ See `docs/decisions/0030-header-participants.md`.
 | C-CDA | FHIR | Status | Test | Validated |
 |---|---|---|---|---|
 | `legalAuthenticator`, `authenticator` | `Composition.attester` | done | golden `header_participants` | |
-| `participant/associatedEntity` | `Patient.contact` | done | golden `header_participants` | |
-| `dataEnterer`, `informant` | `Provenance` (`RelatedPerson` for relatives) | done | golden `header_participants` | |
+| `participant/associatedEntity` | `Patient.contact`; its `time` is `period` (ADR 0079) | done | golden `header_participants`, `a_header_participant_time_is_the_contact_period` | |
+| `dataEnterer`, `informant` | `Provenance` (`RelatedPerson` for relatives); the enterer's `time` is reported (ADR 0079) | done | golden `header_participants`, `times_of_an_enterer_and_an_event_performer_are_reported` | |
 | `relatedDocument` | `Composition.relatesTo` | done | golden `header_participants` | |
 | `telecom`/`addr` of authors and organizations | `Practitioner`/`Organization` | done | golden `header_participants` | |
 | `informationRecipient`, `inFulfillmentOf`, `authorization` | | open | | |
@@ -520,7 +544,7 @@ See `docs/decisions/0031-patient-completeness.md`.
 | C-CDA | FHIR | Status | Test |
 |---|---|---|---|
 | `sdtc:deceasedInd`, `sdtc:deceasedTime` | `deceased[x]` | done | golden `patient_details` |
-| `name/validTime`, `addr/useablePeriod` | `period` | done | golden `patient_details` |
+| `name/validTime`, `addr/useablePeriod` | `period` (ADR 0079) | done | golden `patient_details`, `name_and_address_periods_take_a_width_and_keep_their_order` |
 | `religiousAffiliationCode` | `patient-religion` extension | done | golden `patient_details` |
 | `modeCode`, `proficiencyLevelCode` | `patient-proficiency` extension | done | golden `patient_details` |
 | `id@assigningAuthorityName` | `Identifier.assigner.display` | done | golden `patient_details` |
@@ -540,7 +564,7 @@ See `docs/decisions/0032-unstructured-documents.md`.
 See `docs/decisions/0033-generated-narrative.md`. Every resource without `text` gets a generated `text.div` (status `generated`), which clears the best-practice `dom-6` warning. Resources that already have narrative (Composition sections, CarePlan) keep it. Golden: all.
 
 
-Appointment: a Planned Encounter with mood APT becomes an `Appointment` (golden `small_templates`, `instant_becomes_start`).
+Appointment: a Planned Encounter with mood APT becomes an `Appointment` (golden `small_templates`, `instant_becomes_start`). Each end of the time that is an instant is `start` or `end`, and a date alone is that end of `requestedPeriod`. A `start` or `end` that FHIR requires and the document does not give is marked absent, as is an end before the start (ADR 0078, ADR 0079, `every_status_and_time_meets_app_2_and_app_3`, `an_appointment_that_ends_before_it_starts_loses_its_end`). A performer's `period` is its `time`, and the earliest author time is `created` (ADR 0079, `a_performer_time_is_the_participant_period`, `the_earliest_author_time_is_when_it_was_created`).
 
 ## C-CDA versions (R1.1, R2.1, 3.0)
 

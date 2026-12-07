@@ -9,6 +9,7 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, AuthorFields};
+use crate::interval::as_period;
 use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
 
 const NOTE_ACTIVITY: &str = "2.16.840.1.113883.10.20.22.4.202";
@@ -200,29 +201,12 @@ fn map_note(s: &Statement, ctx: &mut Context) -> Option<Value> {
     }
 
     let mut context = Map::new();
-    if let Some(t) = &s.effective_time {
-        let mut period = Map::new();
-        for (key, raw) in [
-            (
-                "start",
-                t.value
-                    .as_deref()
-                    .or(t.low.as_ref().and_then(|p| p.value.as_deref())),
-            ),
-            (
-                "end",
-                t.value
-                    .as_deref()
-                    .or(t.high.as_ref().and_then(|p| p.value.as_deref())),
-            ),
-        ] {
-            if let Some(d) = raw.and_then(|v| map_datetime(v, ctx.report)) {
-                period.insert(key.into(), json!(d));
-            }
-        }
-        if !period.is_empty() {
-            context.insert("period".into(), json!(period));
-        }
+    if let Some(period) = s
+        .effective_time
+        .as_ref()
+        .and_then(|t| as_period(t, map_datetime, ctx.report))
+    {
+        context.insert("period".into(), period);
     }
     if !related.is_empty() {
         context.insert("related".into(), json!(related));
@@ -396,5 +380,20 @@ mod tests {
         assert_eq!(out[0]["date"], "2016-09-08T08:32:15-05:00");
         assert!(out[0]["author"][0]["reference"].is_string());
         assert_eq!(out[0]["context"]["period"]["start"], "2016-09-08");
+    }
+
+    #[test]
+    fn a_bad_time_is_reported_once() {
+        let (out, report) = run(
+            r##"<text><reference value="#n1"/></text>"##,
+            r##"<effectiveTime value="#timestamp"/>"##,
+        );
+        assert!(out[0].get("context").is_none());
+        let invalid = report
+            .issues
+            .iter()
+            .filter(|i| i.code == "timestamp.invalid")
+            .count();
+        assert_eq!(invalid, 1);
     }
 }

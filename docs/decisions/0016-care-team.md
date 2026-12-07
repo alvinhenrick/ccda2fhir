@@ -14,3 +14,5 @@ Status: accepted. No IG page covers care teams; this follows C-CDA Care Team Org
 ## Update (docs refresh)
 
 `functionCode` was done in ADR 0053. Still open: patients and related persons as members.
+
+Since ADR 0079 a member's `period` is its performer's `time` when the member act has none.

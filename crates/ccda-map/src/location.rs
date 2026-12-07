@@ -53,11 +53,15 @@ pub(crate) fn register_location(p: &Participant, ctx: &mut Context) -> Option<St
     {
         r.insert("type".into(), json!([t]));
     }
-    let telecoms: Vec<Value> = p.telecoms.iter().filter_map(telecom).collect();
+    let telecoms: Vec<Value> = p
+        .telecoms
+        .iter()
+        .filter_map(|t| telecom(t, ctx.report))
+        .collect();
     if !telecoms.is_empty() {
         r.insert("telecom".into(), json!(telecoms));
     }
-    if let Some(a) = p.addresses.iter().find_map(address) {
+    if let Some(a) = p.addresses.iter().find_map(|a| address(a, ctx.report)) {
         r.insert("address".into(), a);
     }
     let reference = ctx.reference("Location", &id);

@@ -8,10 +8,9 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, AuthorFields};
+use crate::interval::{omit_participation_time, time_or_period};
 use crate::util::nested;
-use crate::{
-    data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
-};
+use crate::{data_absent_reason_extension, map_codeable_concept, map_identifier, Context};
 
 /// Referral (4.140): an act that asks another provider to see the patient.
 const REFERRAL: &str = "2.16.840.1.113883.10.20.22.4.140";
@@ -168,25 +167,12 @@ fn map_request(s: &Statement, ctx: &mut Context) -> Value {
     );
     r.insert("subject".into(), json!({ "reference": ctx.patient }));
 
-    if let Some(t) = &s.effective_time {
-        let low = t.low.as_ref().and_then(|p| p.value.as_deref());
-        let high = t.high.as_ref().and_then(|p| p.value.as_deref());
-        if let Some(v) = t.value.as_deref() {
-            if let Some(d) = map_datetime(v, ctx.report) {
-                r.insert("occurrenceDateTime".into(), json!(d));
-            }
-        } else if low.is_some() || high.is_some() {
-            let mut p = Map::new();
-            if let Some(d) = low.and_then(|v| map_datetime(v, ctx.report)) {
-                p.insert("start".into(), json!(d));
-            }
-            if let Some(d) = high.and_then(|v| map_datetime(v, ctx.report)) {
-                p.insert("end".into(), json!(d));
-            }
-            if !p.is_empty() {
-                r.insert("occurrencePeriod".into(), Value::Object(p));
-            }
-        }
+    if let Some((suffix, occurrence)) = s
+        .effective_time
+        .as_ref()
+        .and_then(|t| time_or_period(t, ctx.report))
+    {
+        r.insert(format!("occurrence{suffix}"), occurrence);
     }
 
     let sites: Vec<Value> = s
@@ -254,6 +240,7 @@ fn map_request(s: &Statement, ctx: &mut Context) -> Value {
             ..ccda_model::Author::default()
         };
         if let Some(reference) = crate::author::register_author_agent(&agent, ctx) {
+            omit_participation_time(p.time.as_ref(), ctx.report);
             r.insert("performer".into(), json!([{ "reference": reference }]));
         }
         if let Some(role) = p

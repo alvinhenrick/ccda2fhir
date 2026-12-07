@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use crate::author::{apply_authors, AuthorFields};
 use crate::encounter_link::statement_keys;
 use crate::health_concern::keys;
+use crate::interval::{ends_from_value, exact_decimal, is_lone_width};
 use crate::nullflavor::data_absent_reason_concept;
-use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
+use crate::{map_codeable_concept, map_datetime, map_identifier, map_quantity, Context};
 
 const GOAL_OBSERVATION: &str = "2.16.840.1.113883.10.20.22.4.121";
 const PROGRESS_TOWARD_GOAL: &str = "2.16.840.1.113883.10.20.22.4.110";
@@ -232,20 +233,35 @@ fn map_goal(s: &Statement, ctx: &mut Context) -> Value {
     r.insert("subject".into(), json!({ "reference": ctx.patient }));
 
     if let Some(t) = &s.effective_time {
-        let low = t
-            .value
-            .as_deref()
-            .or(t.low.as_ref().and_then(|p| p.value.as_deref()));
-        if let Some(d) = low.and_then(|v| map_datetime(v, ctx.report)) {
+        // A width alone ("within 3 months") is how long the goal has: `target.dueDuration`.
+        let duration = t
+            .width
+            .as_ref()
+            .filter(|_| is_lone_width(t))
+            .filter(|w| {
+                w.value.as_deref().and_then(exact_decimal).is_some()
+                    && matches!(
+                        w.unit.as_deref(),
+                        Some("s" | "min" | "h" | "d" | "wk" | "mo" | "a")
+                    )
+            })
+            .and_then(|w| map_quantity(w, ctx.report));
+        // A point value is the start.
+        let (start, end) = match duration {
+            Some(duration) => {
+                r.insert("target".into(), json!([{ "dueDuration": duration }]));
+                (
+                    t.value.as_deref().and_then(|v| map_datetime(v, ctx.report)),
+                    None,
+                )
+            }
+            None => ends_from_value(t, map_datetime, ctx.report),
+        };
+        if let Some(d) = start {
             // `startDate` is a date; keep the date part of a datetime.
             r.insert("startDate".into(), json!(d.split('T').next().unwrap_or(&d)));
         }
-        if let Some(d) = t
-            .high
-            .as_ref()
-            .and_then(|p| p.value.as_deref())
-            .and_then(|v| map_datetime(v, ctx.report))
-        {
+        if let Some(d) = end {
             r.insert(
                 "target".into(),
                 json!([{ "dueDate": d.split('T').next().unwrap_or(&d) }]),
@@ -365,6 +381,28 @@ mod tests {
     }
 
     const ABSENT: &str = "http://terminology.hl7.org/CodeSystem/data-absent-reason";
+
+    #[test]
+    fn a_width_is_the_due_date_or_the_time_the_goal_has() {
+        let (out, _) = run(
+            LOINC_GOAL,
+            r#"<statusCode code="active"/><effectiveTime><low value="20240101"/><width value="2" unit="wk"/></effectiveTime>"#,
+        );
+        assert_eq!(out[0]["startDate"], "2024-01-01");
+        assert_eq!(out[0]["target"][0]["dueDate"], "2024-01-15");
+        let (out, report) = run(
+            LOINC_GOAL,
+            r#"<statusCode code="active"/><effectiveTime><width value="3" unit="mo"/></effectiveTime>"#,
+        );
+        assert_eq!(
+            out[0]["target"][0]["dueDuration"],
+            json!({ "value": 3, "unit": "mo", "system": "http://unitsofmeasure.org", "code": "mo" })
+        );
+        assert!(report
+            .issues
+            .iter()
+            .all(|i| !i.code.starts_with("interval.")));
+    }
 
     #[test]
     fn a_goal_with_nothing_to_describe_it_is_marked_absent() {

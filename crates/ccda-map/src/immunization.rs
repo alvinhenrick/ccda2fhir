@@ -8,6 +8,7 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, register_organization, register_practitioner, AuthorFields};
+use crate::interval::{omit_participation_time, point_of};
 use crate::util::{concept, material_concept, nested};
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_quantity, Context,
@@ -68,11 +69,7 @@ fn reaction(s: &Statement, ctx: &mut Context) -> Option<Value> {
     let date = s
         .effective_time
         .as_ref()
-        .and_then(|t| {
-            t.value
-                .as_deref()
-                .or(t.low.as_ref().and_then(|p| p.value.as_deref()))
-        })
+        .and_then(|t| point_of(t, ctx.report))
         .and_then(|v| map_datetime(v, ctx.report));
     let id = ctx.next_id("reaction");
     let mut o = Map::new();
@@ -164,15 +161,11 @@ fn map_activity(s: &Statement, ctx: &mut Context) -> Value {
     );
     r.insert("patient".into(), json!({ "reference": ctx.patient }));
 
-    // Occurrence (required): the point value, or the start of an interval.
+    // Occurrence (required): the start of an interval, or its point value.
     let time = s.effective_time.as_ref();
-    let point = time.and_then(|t| {
-        t.value
-            .clone()
-            .or_else(|| t.low.as_ref().and_then(|l| l.value.clone()))
-    });
+    let point = time.and_then(|t| point_of(t, ctx.report));
     match point {
-        Some(raw) => match map_datetime(&raw, ctx.report) {
+        Some(raw) => match map_datetime(raw, ctx.report) {
             Some(date) => {
                 r.insert("occurrenceDateTime".into(), json!(date));
             }
@@ -257,6 +250,7 @@ fn map_activity(s: &Statement, ctx: &mut Context) -> Value {
                 .and_then(|org| register_organization(org, ctx))
         });
         if let Some(reference) = actor {
+            omit_participation_time(performer.time.as_ref(), ctx.report);
             let entry = json!({
                 "function": concept(PERFORMER_FUNCTION_SYSTEM, "AP"),
                 "actor": { "reference": reference }
@@ -506,6 +500,30 @@ mod tests {
             "not-applicable"
         );
         assert!(!codes(&report).contains(&"immunization.occurrence.missing"));
+    }
+
+    #[test]
+    fn an_end_the_occurrence_cannot_hold_is_reported() {
+        for time in [
+            r#"<low value="20200102"/><high value="20200103"/>"#,
+            r#"<low value="20200102"/><width value="1" unit="d"/>"#,
+        ] {
+            let (out, _, report) = run(&document(
+                "",
+                &format!("<effectiveTime>{time}</effectiveTime>{FLU}"),
+            ));
+            assert_eq!(out[0]["occurrenceDateTime"], "2020-01-02", "{time}");
+            assert!(
+                codes(&report).contains(&"interval.end.unsupported"),
+                "{time}"
+            );
+        }
+        let (out, _, report) = run(&document(
+            "",
+            &format!(r#"<effectiveTime><center value="20200102"/></effectiveTime>{FLU}"#),
+        ));
+        assert_eq!(out[0]["occurrenceDateTime"], "2020-01-02");
+        assert!(!codes(&report).contains(&"interval.end.unsupported"));
     }
 
     #[test]

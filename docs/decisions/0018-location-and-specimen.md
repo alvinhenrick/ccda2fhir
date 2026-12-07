@@ -26,3 +26,6 @@ US Core Location profile.
 ## Update (docs refresh)
 
 Specimen condition was done in ADR 0054. `Encounter.location.status`/`period`, `serviceProvider` and Location `managingOrganization` have no source in the document (ADR 0054).
+
+Since ADR 0079 a collection time given as an interval is `collectedPeriod`, and a location participant's `time` is
+`Encounter.location.period`.

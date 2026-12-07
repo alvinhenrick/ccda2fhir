@@ -1,6 +1,6 @@
 //! Small helpers shared by the resource mappers.
 
-use ccda_model::{Consumable, Statement, TimePoint};
+use ccda_model::{Consumable, Statement};
 use serde_json::{json, Value};
 
 use crate::{map_codeable_concept, Context};
@@ -44,17 +44,6 @@ pub(crate) fn material_concept(
         );
     }
     Some(concept)
-}
-
-/// The start of an `effectiveTime`: `low`, or the point `value` when there is no interval.
-pub(crate) fn start_of(statement: &Statement) -> Option<TimePoint> {
-    let time = statement.effective_time.as_ref()?;
-    time.low.clone().or_else(|| {
-        time.value.clone().map(|value| TimePoint {
-            value: Some(value),
-            null_flavor: None,
-        })
-    })
 }
 
 /// Statements nested anywhere directly under `statement` (any link type).
