@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/alvinhenrick/ccda2fhir/compare/v0.2.1...v0.3.0) - 2026-12-07
+
+### Fixed
+
+- *(time)* [**breaking**] read more timestamp forms, and keep time intervals, timings and appointment times within FHIR's rules
+- *(timestamp)* read ISO 8601, RFC 3339 and RFC 5322 timestamps, and colon offsets
+
+### Other
+
+- Merge remote-tracking branch 'upstream/main' into fix-timestamp-formats
+
 ## [0.2.0](https://github.com/alvinhenrick/ccda2fhir/compare/v0.1.2...v0.2.0) - 2026-12-05
 
 ### Added
