@@ -87,6 +87,7 @@ silently.
 | `doseQuantity` (IVL) | not supported by target (IG) | reported, on purpose | `dose_range_and_an_empty_reaction_are_reported` | Immunization has one `doseQuantity`; a range would be a guess |
 | `administrationUnitCode` | not supported by target (IG) | n/a | | |
 | Material `code` | `vaccineCode` | done | `missing_vaccine_is_marked_unknown_with_a_warning` | |
+| Material `name` | `vaccineCode.text` when the code gives none (ADR 0080) | done | `a_material_name_names_the_vaccine` | |
 | `lotNumberText` | `lotNumber` | done | `completed_immunization_follows_the_ig` | |
 | `manufacturerOrganization` | `manufacturer` (Organization) | done | same | |
 | `performer` | `performer` (function AP) | done | same | |
@@ -118,6 +119,7 @@ See `docs/decisions/0005-medications.md` for the rules and the deliberate differ
 | Instruction | `dosageInstruction.patientInstruction` | done | golden | |
 | `precondition` | `asNeededBoolean` (IG: not supported) | done, differs | `messages_never_contain_document_values` | |
 | Consumable code | `medicationCodeableConcept` | done | golden | |
+| Consumable name | `medicationCodeableConcept.text` when the code gives none (ADR 0080) | done | `a_material_name_is_the_text_of_a_drug_code_that_gives_none` | |
 | Consumable with manufacturer | `Medication` + `medicationReference` | done | `manufacturer_makes_a_medication_resource` | |
 | Indication | `reasonCode` | done | golden | |
 | `performer` | `performer` (first only) | done | golden | |

@@ -1,7 +1,9 @@
 //! Small helpers shared by the resource mappers.
 
-use ccda_model::{Statement, TimePoint};
+use ccda_model::{Consumable, Statement, TimePoint};
 use serde_json::{json, Value};
+
+use crate::{map_codeable_concept, Context};
 
 pub(crate) const LOINC: &str = "2.16.840.1.113883.6.1";
 pub(crate) const SNOMED: &str = "2.16.840.1.113883.6.96";
@@ -17,6 +19,31 @@ pub(crate) fn is_coded(statement: &Statement, code: &str, oid: &str) -> bool {
 /// A `CodeableConcept` with one coding.
 pub(crate) fn concept(system: &str, code: &str) -> Value {
     json!({ "coding": [{ "system": system, "code": code }] })
+}
+
+/// A product's drug or vaccine: its `manufacturedMaterial/code`, with the material's `name` as
+/// `text` when the code gives the concept none, or the name alone when no code maps (ADR 0080).
+pub(crate) fn material_concept(
+    consumable: Option<&Consumable>,
+    ctx: &mut Context,
+) -> Option<Value> {
+    let consumable = consumable?;
+    let concept = consumable
+        .code
+        .as_ref()
+        .and_then(|c| map_codeable_concept(c, ctx.terminology, ctx.report));
+    let Some(name) = consumable.name.as_deref() else {
+        return concept;
+    };
+    let mut concept = concept.unwrap_or_else(|| json!({}));
+    if let Some(fields) = concept.as_object_mut().filter(|c| !c.contains_key("text")) {
+        fields.insert("text".into(), json!(name));
+        ctx.report.info(
+            "material.name.as-text",
+            "a product's code gave the concept no text; the material's name became its text",
+        );
+    }
+    Some(concept)
 }
 
 /// The start of an `effectiveTime`: `low`, or the point `value` when there is no interval.

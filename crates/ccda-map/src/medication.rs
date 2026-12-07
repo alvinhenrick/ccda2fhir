@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, register_organization, register_practitioner, AuthorFields};
 use crate::quantity::reported_decimal;
-use crate::util::nested;
+use crate::util::{material_concept, nested};
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, map_quantity,
     Context, Report,
@@ -371,10 +371,12 @@ fn map_activity(s: &Statement, ctx: &mut Context) -> Value {
     }
 
     // The drug: a plain code, or a Medication resource when there is a manufacturer.
-    let code = s.consumable.as_ref().and_then(|c| c.code.as_ref());
-    let concept = code.and_then(|c| {
-        map_codeable_concept(c, ctx.terminology, ctx.report)
-            .or_else(|| c.null_flavor.as_deref().map(|nf| dar(nf, ctx)))
+    let concept = material_concept(s.consumable.as_ref(), ctx).or_else(|| {
+        s.consumable
+            .as_ref()
+            .and_then(|c| c.code.as_ref())
+            .and_then(|c| c.null_flavor.as_deref())
+            .map(|nf| dar(nf, ctx))
     });
     let manufacturer = s
         .consumable
@@ -547,12 +549,7 @@ fn map_dispense(s: &Statement, request: &Map<String, Value>, ctx: &mut Context) 
         );
     }
     r.insert("status".into(), json!(status));
-    let own = s
-        .consumable
-        .as_ref()
-        .and_then(|c| c.code.as_ref())
-        .and_then(|c| map_codeable_concept(c, ctx.terminology, ctx.report));
-    match own {
+    match material_concept(s.consumable.as_ref(), ctx) {
         Some(c) => {
             r.insert("medicationCodeableConcept".into(), c);
         }
@@ -701,6 +698,62 @@ mod tests {
             "unknown"
         );
         assert!(codes(&report).contains(&"medication.drug.missing"));
+    }
+
+    /// A drug named in `manufacturedMaterial/name`, beside `code`.
+    fn named_drug(code: &str) -> String {
+        format!(
+            r#"<consumable><manufacturedProduct><manufacturedMaterial>
+  {code}
+  <name>Zestril 10 MG Oral Tablet</name>
+</manufacturedMaterial></manufacturedProduct></consumable>"#
+        )
+    }
+
+    #[test]
+    fn a_material_name_is_the_text_of_a_drug_code_that_gives_none() {
+        let (out, _, report) = run(&document(
+            "EVN",
+            "",
+            &named_drug(
+                r#"<code code="314076" codeSystem="2.16.840.1.113883.6.88" displayName="lisinopril 10 MG Oral Tablet"/>"#,
+            ),
+        ));
+        let drug = &out[0]["medicationCodeableConcept"];
+        assert_eq!(drug["coding"][0]["code"], "314076");
+        assert_eq!(drug["coding"][0]["display"], "lisinopril 10 MG Oral Tablet");
+        assert_eq!(drug["text"], "Zestril 10 MG Oral Tablet");
+        assert!(codes(&report).contains(&"material.name.as-text"));
+    }
+
+    #[test]
+    fn original_text_comes_before_a_material_name() {
+        let (out, _, report) = run(&document(
+            "EVN",
+            "",
+            &named_drug(
+                r#"<code code="314076" codeSystem="2.16.840.1.113883.6.88"><originalText>lisinopril 10 mg tablet</originalText></code>"#,
+            ),
+        ));
+        assert_eq!(
+            out[0]["medicationCodeableConcept"]["text"],
+            "lisinopril 10 mg tablet"
+        );
+        assert!(!codes(&report).contains(&"material.name.as-text"));
+    }
+
+    #[test]
+    fn a_material_name_alone_names_a_drug_whose_code_maps_to_nothing() {
+        for code in ["", r#"<code nullFlavor="UNK"/>"#] {
+            let (out, _, report) = run(&document("EVN", "", &named_drug(code)));
+            assert_eq!(
+                out[0]["medicationCodeableConcept"],
+                json!({ "text": "Zestril 10 MG Oral Tablet" }),
+                "{code}"
+            );
+            assert!(codes(&report).contains(&"material.name.as-text"));
+            assert!(!codes(&report).contains(&"medication.drug.missing"));
+        }
     }
 
     #[test]
@@ -861,6 +914,25 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("urn:uuid:"));
+    }
+
+    #[test]
+    fn a_dispense_whose_product_is_only_named_is_that_drug() {
+        let dispense = DISPENSE.replace(
+            "</supply>",
+            r#"<product><manufacturedProduct><manufacturedMaterial>
+  <name>Zestril 10 MG Oral Tablet</name>
+</manufacturedMaterial></manufacturedProduct></product></supply>"#,
+        );
+        let (_, extra, _) = run(&document("EVN", "", &format!("{DRUG}{dispense}")));
+        let d = extra
+            .iter()
+            .find(|r| r["resourceType"] == "MedicationDispense")
+            .unwrap();
+        assert_eq!(
+            d["medicationCodeableConcept"],
+            json!({ "text": "Zestril 10 MG Oral Tablet" })
+        );
     }
 
     #[test]

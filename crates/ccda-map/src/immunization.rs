@@ -8,7 +8,7 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, register_organization, register_practitioner, AuthorFields};
-use crate::util::{concept, nested};
+use crate::util::{concept, material_concept, nested};
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_quantity, Context,
 };
@@ -145,12 +145,13 @@ fn map_activity(s: &Statement, ctx: &mut Context) -> Value {
     r.insert("status".into(), json!(status(s, ctx)));
 
     // Vaccine (required): consumable/manufacturedProduct/manufacturedMaterial/code.
-    let material = s.consumable.as_ref().and_then(|c| c.code.as_ref());
-    let vaccine = match material {
-        Some(code) => map_codeable_concept(code, ctx.terminology, ctx.report)
-            .or_else(|| code.null_flavor.as_deref().map(|nf| dar(nf, ctx))),
-        None => None,
-    };
+    let vaccine = material_concept(s.consumable.as_ref(), ctx).or_else(|| {
+        s.consumable
+            .as_ref()
+            .and_then(|c| c.code.as_ref())
+            .and_then(|c| c.null_flavor.as_deref())
+            .map(|nf| dar(nf, ctx))
+    });
     r.insert(
         "vaccineCode".into(),
         vaccine.unwrap_or_else(|| {
@@ -515,6 +516,31 @@ mod tests {
             "unknown"
         );
         assert_eq!(codes(&report), ["immunization.vaccine.missing"]);
+    }
+
+    #[test]
+    fn a_material_name_names_the_vaccine() {
+        for (code, want) in [
+            (
+                r#"<code code="140" codeSystem="2.16.840.1.113883.12.292"/>"#,
+                json!({
+                    "coding": [{ "system": "http://hl7.org/fhir/sid/cvx", "code": "140" }],
+                    "text": "Influenza vaccine",
+                }),
+            ),
+            ("", json!({ "text": "Influenza vaccine" })),
+        ] {
+            let body = format!(
+                r#"<effectiveTime value="2020"/><consumable><manufacturedProduct><manufacturedMaterial>
+  {code}
+  <name>Influenza vaccine</name>
+</manufacturedMaterial></manufacturedProduct></consumable>"#
+            );
+            let (out, _, report) = run(&document("", &body));
+            assert_eq!(out[0]["vaccineCode"], want, "{code}");
+            assert!(codes(&report).contains(&"material.name.as-text"));
+            assert!(!codes(&report).contains(&"immunization.vaccine.missing"));
+        }
     }
 
     #[test]
