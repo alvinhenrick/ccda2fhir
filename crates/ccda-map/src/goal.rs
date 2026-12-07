@@ -12,6 +12,7 @@ use crate::author::{apply_authors, AuthorFields};
 use crate::encounter_link::statement_keys;
 use crate::health_concern::keys;
 use crate::interval::{ends_from_value, exact_decimal, is_lone_width};
+use crate::nullflavor::data_absent_reason_concept;
 use crate::{map_codeable_concept, map_datetime, map_identifier, map_quantity, Context};
 
 const GOAL_OBSERVATION: &str = "2.16.840.1.113883.10.20.22.4.121";
@@ -121,7 +122,8 @@ fn lifecycle(code: &str) -> Option<&'static str> {
     })
 }
 
-/// The goal's description: its code, unless that is the generic ASSERTION, then its value.
+/// The goal's description: its code, unless that is the generic ASSERTION, then its value, then
+/// its text alone.
 fn description(s: &Statement, ctx: &mut Context) -> Option<Value> {
     let from_code = s
         .code
@@ -137,13 +139,32 @@ fn description(s: &Statement, ctx: &mut Context) -> Option<Value> {
             .map(|v| json!({ "text": v })),
         _ => None,
     };
-    let mut d = from_code.or_else(from_value)?;
+    let text = s.text.as_deref().filter(|t| !t.trim().is_empty());
+    // US Core Missing Data: with text and no code, only `text` is used.
+    let Some(mut d) = from_code.or_else(from_value) else {
+        return text.map(|t| json!({ "text": t }));
+    };
     if d["text"].is_null() {
-        if let Some(t) = s.text.as_deref().filter(|t| !t.trim().is_empty()) {
+        if let Some(t) = text {
             d["text"] = json!(t);
         }
     }
     Some(d)
+}
+
+/// The `nullFlavor` that says why a goal has no description: its code's, else its value's.
+fn absent_reason(s: &Statement) -> &str {
+    let from_code = s
+        .code
+        .as_ref()
+        .filter(|c| c.code_system.as_deref() != Some(ACT_CODE_OID))
+        .and_then(|c| c.null_flavor.as_deref());
+    let from_value = || match s.values.first() {
+        Some(Cv::Coded(c)) => c.null_flavor.as_deref(),
+        Some(Cv::Text(t)) => t.null_flavor.as_deref(),
+        _ => None,
+    };
+    from_code.or_else(from_value).unwrap_or("UNK")
 }
 
 /// The first value of an observation as a CodeableConcept (coded) or text.
@@ -199,17 +220,16 @@ fn map_goal(s: &Statement, ctx: &mut Context) -> Value {
     };
     r.insert("lifecycleStatus".into(), json!(status));
 
-    match description(s, ctx) {
-        Some(d) => {
-            r.insert("description".into(), d);
-        }
-        None => {
-            ctx.report.warn(
-                "goal.description.missing",
-                "a goal has no usable code or value; description could not be set",
-            );
-        }
-    }
+    // Required (1..1). The binding is extensible and its value set has no "unknown" goal, so US
+    // Core's missing-data rule gives a code from the data-absent-reason code system.
+    let description = description(s, ctx).unwrap_or_else(|| {
+        ctx.report.warn(
+            "goal.description.missing",
+            "a goal has no usable code, value or text; description was marked absent",
+        );
+        data_absent_reason_concept(absent_reason(s), ctx.report)
+    });
+    r.insert("description".into(), description);
     r.insert("subject".into(), json!({ "reference": ctx.patient }));
 
     if let Some(t) = &s.effective_time {
@@ -360,6 +380,8 @@ mod tests {
         assert_eq!(out[0]["target"][0]["dueDate"], "2024-12-31");
     }
 
+    const ABSENT: &str = "http://terminology.hl7.org/CodeSystem/data-absent-reason";
+
     #[test]
     fn a_width_is_the_due_date_or_the_time_the_goal_has() {
         let (out, _) = run(
@@ -383,13 +405,51 @@ mod tests {
     }
 
     #[test]
-    fn missing_description_is_reported() {
+    fn a_goal_with_nothing_to_describe_it_is_marked_absent() {
         let (out, report) = run("", r#"<statusCode code="active"/>"#);
-        assert!(out[0].get("description").is_none());
+        // Every element R4 requires is present.
+        for key in ["lifecycleStatus", "description", "subject"] {
+            assert!(out[0].get(key).is_some(), "{key}");
+        }
+        assert_eq!(
+            out[0]["description"],
+            json!({ "coding": [{ "system": ABSENT, "code": "unknown" }] })
+        );
         assert!(report
             .issues
             .iter()
             .any(|i| i.code == "goal.description.missing"));
+    }
+
+    #[test]
+    fn an_absent_description_keeps_the_reason_the_document_gives() {
+        let (out, _) = run(
+            r#"<code nullFlavor="MSK"/>"#,
+            r#"<statusCode code="active"/>"#,
+        );
+        assert_eq!(out[0]["description"]["coding"][0]["code"], "masked");
+        let assertion = r#"<code code="ASSERTION" codeSystem="2.16.840.1.113883.5.4"/>"#;
+        let (out, _) = run(
+            assertion,
+            r#"<statusCode code="active"/><value xsi:type="CD" nullFlavor="ASKU"/>"#,
+        );
+        assert_eq!(out[0]["description"]["coding"][0]["code"], "asked-unknown");
+    }
+
+    #[test]
+    fn a_goal_with_only_text_is_described_by_it() {
+        let assertion = r#"<code code="ASSERTION" codeSystem="2.16.840.1.113883.5.4"/>"#;
+        for code in ["", assertion] {
+            let (out, report) = run(
+                code,
+                r#"<text>Walk every day</text><statusCode code="active"/>"#,
+            );
+            assert_eq!(out[0]["description"], json!({ "text": "Walk every day" }));
+            assert!(report
+                .issues
+                .iter()
+                .all(|i| i.code != "goal.description.missing"));
+        }
     }
 
     #[test]

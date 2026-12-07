@@ -12,10 +12,11 @@ use crate::interval::{
     as_period, ends, exact_decimal, is_lone_width, omit_participation_time,
     period as interval_period, point_of, seconds_in,
 };
+use crate::quantity::reported_decimal;
 use crate::util::nested;
 use crate::{
     data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, map_quantity,
-    Context,
+    Context, Report,
 };
 
 const MEDICATION_ACTIVITY: &str = "2.16.840.1.113883.10.20.22.4.16";
@@ -123,9 +124,12 @@ fn period_unit(unit: &str) -> Option<&'static str> {
 }
 
 /// A period value FHIR can hold, a non-negative decimal, with its text for exact arithmetic.
-fn period_value(text: Option<&str>) -> Option<(&str, serde_json::Number)> {
+fn period_value<'a>(
+    text: Option<&'a str>,
+    report: &mut Report,
+) -> Option<(&'a str, serde_json::Number)> {
     let text = text.filter(|t| !t.contains('-'))?;
-    Some((text, crate::decimal(text)?))
+    Some((text, reported_decimal(text, report)?))
 }
 
 /// How many times a day an institution-specified period is: a third of a day is three times
@@ -310,7 +314,10 @@ fn bounds(time: &Time, ctx: &mut Context) -> Map<String, Value> {
     let mut fields = Map::new();
     if is_lone_width(time) {
         match time.width.as_ref().and_then(|width| {
-            period_value(width.value.as_deref())
+            width
+                .value
+                .as_deref()
+                .filter(|v| !v.contains('-') && crate::decimal(v).is_some())
                 .filter(|_| width.unit.as_deref().and_then(period_unit).is_some())
                 .and_then(|_| map_quantity(width, ctx.report))
         }) {
@@ -357,7 +364,7 @@ fn period(time: &Time, ctx: &mut Context) -> Map<String, Value> {
         ),
         _ => (p.value.as_deref(), None, p.unit.as_deref()),
     };
-    let Some((low, low_number)) = period_value(low) else {
+    let Some((low, low_number)) = period_value(low, ctx.report) else {
         ctx.report.warn(
             INVALID,
             "a dosing period is not a non-negative number and was omitted",
@@ -379,7 +386,7 @@ fn period(time: &Time, ctx: &mut Context) -> Map<String, Value> {
     // A range's high, in its own unit, or the low's when it has none.
     let high = match high.map(|h| {
         (
-            period_value(h.value.as_deref()),
+            period_value(h.value.as_deref(), ctx.report),
             h.unit.as_deref().map_or(Some(unit), period_unit),
         )
     }) {
@@ -507,7 +514,7 @@ fn add_phase(phase: &Time, days: Option<u128>, fields: &mut Map<String, Value>, 
     const UNSUPPORTED: &str = "medication.phase.unsupported";
     if let Some(width) = &phase.width {
         match (
-            period_value(width.value.as_deref()),
+            period_value(width.value.as_deref(), ctx.report),
             width.unit.as_deref().and_then(period_unit),
         ) {
             (Some((_, duration)), Some(unit)) => {
@@ -1148,6 +1155,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "arbitrary_precision"))]
+    fn a_rounded_dosing_period_is_warned() {
+        let body = format!(
+            r#"<effectiveTime xsi:type="PIVL_TS"><period value="9007199254740993.0" unit="h"/></effectiveTime>{DRUG}"#
+        );
+        let (_, _, report) = run(&document("EVN", "", &body));
+        assert!(codes(&report).contains(&"decimal.rounded"));
+    }
+
+    #[test]
     fn repeat_number_is_a_count_for_orders_only() {
         let body = format!(r#"<repeatNumber value="3"/>{DRUG}"#);
         let (out, _, _) = run(&document("INT", "", &body));
@@ -1690,11 +1707,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "arbitrary_precision")]
     fn exact_decimals_are_kept() {
         let body = format!(r#"<doseQuantity value="0.50" unit="mg"/>{DRUG}"#);
         let (out, _, _) = run(&document("EVN", "", &body));
-        let text = serde_json::to_string(&out[0]).unwrap();
-        assert!(text.contains("0.50"));
+        let dose = &out[0]["dosageInstruction"][0]["doseAndRate"][0]["doseQuantity"]["value"];
+        assert_eq!(dose.to_string(), "0.50");
+    }
+
+    #[test]
+    #[cfg(not(feature = "arbitrary_precision"))]
+    fn decimal_doses_become_numbers() {
+        let body = format!(r#"<doseQuantity value="0.50" unit="mg"/>{DRUG}"#);
+        let (out, _, report) = run(&document("EVN", "", &body));
+        let dose = &out[0]["dosageInstruction"][0]["doseAndRate"][0]["doseQuantity"]["value"];
+        assert_eq!(dose.to_string(), "0.5");
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "decimal.precision.reduced"));
+        assert!(!report.issues.iter().any(|i| i.code == "decimal.rounded"));
     }
 
     #[test]

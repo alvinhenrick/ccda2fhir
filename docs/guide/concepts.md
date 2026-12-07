@@ -31,9 +31,11 @@ A resource that cannot meet its profile is still emitted, just without the claim
 ## Codes and displays
 
 Code systems are written as their FHIR URIs (`http://loinc.org`, `http://snomed.info/sct`) wherever the OID is known,
-and as `urn:oid:...` otherwise. When a code is in the converter's checked table and the document's display name
-differs from the official one, the official display is used (validators reject wrong displays) and the document's
-wording is kept as `text`. A code that is not in the table keeps the document's display; nothing is guessed.
+and as `urn:oid:...` otherwise. A code system the document gives as a FHIR URI, a `urn:oid:` or a well-known name
+(`ICD-10-CM`, `LOINC`) instead of an OID is read too, and reported. When a code is in the converter's checked table
+and the document's display name differs from the official one, the official display is used (validators reject wrong
+displays) and the document's wording is kept as `text`. A code that is not in the table keeps the document's display;
+nothing is guessed.
 
 ## Negation, planned and historical statements
 

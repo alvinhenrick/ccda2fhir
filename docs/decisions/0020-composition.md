@@ -31,4 +31,4 @@ Status: accepted. The C-CDA on FHIR document profiles are outdated, so this foll
 
 ## Update (docs refresh)
 
-Done since: `attester` (ADR 0030), `encounter` from the encompassing encounter (ADR 0026), `event` and `relatesTo` (ADR 0030). The function code of an event performer is still not mapped. Version and set id remain unmapped.
+Done since: `attester` (ADR 0030), `encounter` from the encompassing encounter (ADR 0026), `event` and `relatesTo` (ADR 0030). The function code of an event performer is still not mapped. Version and set id remain unmapped. A document code that gives nothing makes `type` a data-absent-reason code (ADR 0074).

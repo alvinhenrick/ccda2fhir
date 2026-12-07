@@ -8,7 +8,9 @@ use serde_json::{json, Map, Value};
 
 use crate::author::register_organization;
 use crate::interval::{ends_from_value, has_time, omit_participation_time, period};
-use crate::{map_codeable_concept, map_datetime, map_identifier, Context};
+use crate::{
+    data_absent_reason_extension, map_codeable_concept, map_datetime, map_identifier, Context,
+};
 
 const POLICY_ACTIVITY: &str = "2.16.840.1.113883.10.20.22.4.61";
 const AUTHORIZATION_ACTIVITY: &str = "2.16.840.1.113883.10.20.1.19";
@@ -278,17 +280,16 @@ fn map_policy(s: &Statement, ctx: &mut Context) -> Value {
             omit_participation_time(p.time.as_ref(), ctx.report);
             Some(json!({ "reference": reference }))
         });
-    match payor {
-        Some(p) => {
-            r.insert("payor".into(), json!([p]));
-        }
-        None => {
-            ctx.report.warn(
-                "coverage.payor.missing",
-                "a policy has no payer organization with a name; payor could not be set",
-            );
-        }
-    }
+    // Required (1..*). A Reference is not coded, so US Core's missing-data rule marks it with the
+    // data-absent-reason extension. The member id, group and plan are still worth keeping.
+    let payor = payor.unwrap_or_else(|| {
+        ctx.report.warn(
+            "coverage.payor.missing",
+            "a policy has no payer organization with a name; payor was marked unknown",
+        );
+        json!({ "extension": [data_absent_reason_extension("UNK", ctx.report)] })
+    });
+    r.insert("payor".into(), json!([payor]));
     Value::Object(r)
 }
 
@@ -348,12 +349,42 @@ mod tests {
         assert_eq!(c["type"]["coding"][0]["system"], "https://nahdo.org/sopt");
     }
 
+    fn unknown_payor() -> Value {
+        json!([{ "extension": [{ "url": crate::DATA_ABSENT_REASON_URL, "valueCode": "unknown" }] }])
+    }
+
     #[test]
     fn missing_payer_and_role_are_reported() {
         let (out, report) = run("");
-        assert!(out[0].get("payor").is_none());
+        // Every element R4 requires is present.
+        for key in ["status", "beneficiary", "payor"] {
+            assert!(out[0].get(key).is_some(), "{key}");
+        }
+        assert_eq!(out[0]["payor"], unknown_payor());
         for code in ["coverage.payor.missing", "coverage.relationship.missing"] {
             assert!(report.issues.iter().any(|i| i.code == code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_payer_with_no_named_organization_is_marked_unknown() {
+        let unnamed = r#"
+  <performer typeCode="PRF"><templateId root="2.16.840.1.113883.10.20.22.4.87"/>
+    <assignedEntity><id root="2.16.840.1.113883.6.300" extension="PAYER-1"/>
+      <representedOrganization><id root="1.2.3.4" extension="ORG-1"/></representedOrganization>
+    </assignedEntity></performer>"#;
+        let guarantor = r#"
+  <performer typeCode="PRF"><templateId root="2.16.840.1.113883.10.20.22.4.88"/>
+    <assignedEntity><id nullFlavor="NI"/><code code="GUAR" codeSystem="2.16.840.1.113883.5.110"/>
+      <representedOrganization><name>Example Guarantor</name></representedOrganization>
+    </assignedEntity></performer>"#;
+        for body in [unnamed, guarantor] {
+            let (out, report) = run(body);
+            assert_eq!(out[0]["payor"], unknown_payor());
+            assert!(report
+                .issues
+                .iter()
+                .any(|i| i.code == "coverage.payor.missing"));
         }
     }
 

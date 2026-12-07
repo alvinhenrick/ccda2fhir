@@ -9,10 +9,9 @@
 use roxmltree::Node;
 
 use crate::types::{
-    identifiers, is_statement_element, parse_code, parse_quantity, parse_time, parse_value,
-    template_ids, Narrative,
+    identifiers, parse_code, parse_quantity, parse_time, parse_value, template_ids, Narrative,
 };
-use crate::xml::{attr, child, children, is_hl7, text_of};
+use crate::xml::{attr, child, children, is_hl7, text_of, HL7_NS};
 use crate::{Address, Code, Identifier, ParseError, Quantity, Telecom, TemplateId, Time, Value};
 
 /// How deep statements may nest before the parser gives up. Real documents stay far below this.
@@ -31,7 +30,11 @@ pub enum StatementKind {
 }
 
 impl StatementKind {
+    /// The kind of an HL7 v3 clinical statement element, or `None` for any other node.
     fn from_element(node: &Node) -> Option<Self> {
+        if node.tag_name().namespace() != Some(HL7_NS) {
+            return None;
+        }
         Some(match node.tag_name().name() {
             "act" => Self::Act,
             "observation" => Self::Observation,
@@ -577,15 +580,6 @@ fn parse_specimen(node: &Node, narrative: &Narrative) -> Specimen {
     }
 }
 
-fn parse_statement(
-    node: &Node,
-    narrative: &Narrative,
-    depth: usize,
-) -> Result<Statement, ParseError> {
-    let kind = StatementKind::from_element(node).ok_or(ParseError::Xml)?;
-    parse_statement_as(node, narrative, depth, kind)
-}
-
 /// A header `documentationOf/serviceEvent`: the care the document describes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServiceEvent {
@@ -668,10 +662,13 @@ fn parse_statement_as(
         } else {
             continue;
         };
-        if let Some(inner) = rel.children().find(is_statement_element) {
+        if let Some((inner, kind)) = rel
+            .children()
+            .find_map(|n| Some((n, StatementKind::from_element(&n)?)))
+        {
             related.push(Related {
                 link,
-                statement: parse_statement(&inner, narrative, depth + 1)?,
+                statement: parse_statement_as(&inner, narrative, depth + 1, kind)?,
             });
         }
     }
@@ -802,10 +799,13 @@ fn parse_section(node: &Node, depth: usize) -> Result<Section, ParseError> {
 
     let mut entries = Vec::new();
     for entry in children(node, "entry") {
-        if let Some(inner) = entry.children().find(is_statement_element) {
+        if let Some((inner, kind)) = entry
+            .children()
+            .find_map(|n| Some((n, StatementKind::from_element(&n)?)))
+        {
             entries.push(Entry {
                 type_code: attr(&entry, "typeCode"),
-                statement: parse_statement(&inner, &narrative, 0)?,
+                statement: parse_statement_as(&inner, &narrative, 0, kind)?,
             });
         }
     }

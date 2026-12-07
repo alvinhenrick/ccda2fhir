@@ -155,12 +155,13 @@ fn map_scale(s: &Statement, kind: Kind, ctx: &mut Context, out: &mut Vec<Value>)
             _ => observation(m, kind, Some(s), ctx),
         };
         if let Some(score) = score.filter(|_| answer.is_some()) {
-            if let (Some(n), Some(coding)) = (
-                crate::decimal(&score),
-                r.get_mut("valueCodeableConcept")
-                    .and_then(|v| v["coding"].get_mut(0)),
-            ) {
-                coding["extension"] = json!([{ "url": ORDINAL_VALUE, "valueDecimal": n }]);
+            if let Some(coding) = r
+                .get_mut("valueCodeableConcept")
+                .and_then(|v| v["coding"].get_mut(0))
+            {
+                if let Some(n) = crate::quantity::reported_decimal(&score, ctx.report) {
+                    coding["extension"] = json!([{ "url": ORDINAL_VALUE, "valueDecimal": n }]);
+                }
             }
         }
         members.push(Value::Object(r));

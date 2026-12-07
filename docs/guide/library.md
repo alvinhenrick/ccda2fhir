@@ -63,11 +63,37 @@ let options = Options {
 | `limits` | 50 MiB, 5,000,000 nodes, depth 256 | Input safety limits applied while parsing. Exceeding one is a `ConvertError`, not a crash. |
 | `loinc` | `None` | A `LoincTable` (from your own LOINC download) that sets each result's category. Without it results are laboratory. |
 
+## Cargo features
+
+| Feature | Default | Meaning |
+|---|---|---|
+| `arbitrary_precision` | off | Decimals keep their written precision (`5.40` stays `5.40`). Without it they are `f64` numbers, so trailing zeros are dropped (`5.4`). |
+
+Without the feature, every decimal that changes is reported: `decimal.precision.reduced` (info) when only trailing
+zeros were dropped, `decimal.rounded` (warning, so the conversion is `partial`) when the value itself was rounded
+because it has more significant digits than an `f64` holds.
+
+`arbitrary_precision` turns on `serde_json`'s feature of the same name. Cargo enables a feature for every crate in a
+build that uses `serde_json`, not just this one, and with it numbers can no longer be deserialized through buffered
+serde paths (internally tagged and untagged enums, `#[serde(flatten)]`) in those crates. A FHIR model whose resources
+are an enum tagged by `resourceType` fails on any bundle holding a decimal. Turn the feature on only when nothing else
+in your build deserializes numbers that way:
+
+```toml
+[dependencies]
+ccda2fhir = { git = "https://github.com/alvinhenrick/ccda2fhir", features = ["arbitrary_precision"] }
+```
+
+The `ccda2fhir` command line tool, HTTP service and WebAssembly build turn it on.
+
 ## Errors
 
 `ConvertError::Parse` means the input is too large, not UTF-8, not well-formed XML, has a `DOCTYPE`, or is not a
-C-CDA `ClinicalDocument`. Its message never includes document content. Data problems inside a valid document are not
-errors; they are report entries.
+C-CDA `ClinicalDocument`. Its message never includes document content. For XML that does not parse, it gives the
+parser's reason and position, such as `a closing tag doesn't match its element at 2:16`, without the names the parser
+can quote: a word written as markup inside text, as in `<word>`, is a name to the parser. `ParseError::Xml` holds the
+`roxmltree::Error`, with the full reason. Data problems inside a valid document are not errors; they are report
+entries.
 
 ## Determinism
 

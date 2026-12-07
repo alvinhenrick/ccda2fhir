@@ -2,7 +2,8 @@
 //!
 //! C-CDA identifies code systems by OID; FHIR uses URIs. This crate owns that translation behind a
 //! trait so callers can later swap in a richer implementation (for example one backed by a
-//! terminology server) without touching the mappers.
+//! terminology server) without touching the mappers. It also reads a code system that a document
+//! gives as a URI or a well-known name instead of an OID.
 
 /// True if `s` looks like an OID: two or more dot-separated groups of digits.
 #[must_use]
@@ -40,6 +41,55 @@ pub trait Terminology {
     fn official_display(&self, system: &str, code: &str) -> Option<String> {
         official_display(system, code).map(str::to_owned)
     }
+
+    /// The FHIR system for a coded value's `codeSystem`, `codeSystemName` and code, and where it
+    /// came from, or `None` if none of them gives one.
+    ///
+    /// An OID in `codeSystem` wins, and the name is then not read. Otherwise the system comes
+    /// from a `urn:oid:` URI or a FHIR system URI of the built-in table in `codeSystem`, or from
+    /// a well-known code system name in `codeSystem`, then in `codeSystemName`. Every OID found,
+    /// named or not, is mapped by [`Terminology::system_for_oid`]. See
+    /// `docs/decisions/0075-code-system-names-and-uris.md`.
+    fn system_for_code(
+        &self,
+        code_system: Option<&str>,
+        code_system_name: Option<&str>,
+        code: &str,
+    ) -> Option<(String, SystemSource)> {
+        if let Some(system) = code_system {
+            if is_oid(system) {
+                return Some((self.system_for_oid(system), SystemSource::Oid));
+            }
+            if let Some(oid) = system.strip_prefix("urn:oid:").filter(|oid| is_oid(oid)) {
+                return Some((self.system_for_oid(oid), SystemSource::UrnOid));
+            }
+            if BUILTIN.iter().any(|&(_, uri)| uri == system) {
+                return Some((system.to_owned(), SystemSource::Uri));
+            }
+        }
+        code_system
+            .into_iter()
+            .chain(code_system_name)
+            .find_map(|name| oid_for_name(name, code))
+            .map(|(oid, source)| (self.system_for_oid(oid), source))
+    }
+}
+
+/// Where [`Terminology::system_for_code`] found a coding's system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemSource {
+    /// `codeSystem` is an OID.
+    Oid,
+    /// `codeSystem` is an OID written as a `urn:oid:` URI.
+    UrnOid,
+    /// `codeSystem` is the FHIR URI of a code system in the built-in table.
+    Uri,
+    /// A name that stands for one code system.
+    Name,
+    /// A name that can mean more than one code system, read as the one US documents mean by it
+    /// because the code has that system's form: `ICD-10` or `ICD-9` alone with a code of the US
+    /// clinical modification's form, though WHO's ICD-10 and ICD-9 have codes of the same form.
+    AmbiguousName,
 }
 
 /// The `CLASSTYPE` of a LOINC code: which broad kind of observation it names.
@@ -229,6 +279,15 @@ const BUILTIN: &[(&str, &str)] = &[
         "2.16.840.1.113883.6.90",
         "http://hl7.org/fhir/sid/icd-10-cm",
     ),
+    // ICD-9-CM diagnosis and procedure codes: an OID each, one FHIR system.
+    (
+        "2.16.840.1.113883.6.103",
+        "http://hl7.org/fhir/sid/icd-9-cm",
+    ),
+    (
+        "2.16.840.1.113883.6.104",
+        "http://hl7.org/fhir/sid/icd-9-cm",
+    ),
     ("2.16.840.1.113883.6.69", "http://hl7.org/fhir/sid/ndc"),
     (
         "2.16.840.1.113883.5.8",
@@ -292,6 +351,101 @@ impl Terminology for BuiltinTerminology {
 
     fn is_identifier_system(&self, oid: &str) -> bool {
         IDENTIFIER_SYSTEMS.contains(&oid)
+    }
+}
+
+/// The OID of a code system that a document named instead of identifying, for the names that
+/// stand for one code system in [`BUILTIN`]. Only letters and digits count, in any case, so
+/// `ICD-10-CM`, `ICD10-CM`, `ICD10CM` and `icd 10 cm` are one name.
+fn oid_for_name(name: &str, code: &str) -> Option<(&'static str, SystemSource)> {
+    const ICD_10_CM: &str = "2.16.840.1.113883.6.90";
+    // ICD-9-CM's diagnosis OID. A name does not say diagnoses or procedures, and the procedure
+    // OID maps to the same system.
+    const ICD_9_CM: &str = "2.16.840.1.113883.6.103";
+    let name: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let oid = match name.as_str() {
+        "SNOMED" | "SNOMEDCT" | "SNOMEDCTUS" => "2.16.840.1.113883.6.96",
+        "LOINC" => "2.16.840.1.113883.6.1",
+        "RXNORM" => "2.16.840.1.113883.6.88",
+        "ICD10CM" => ICD_10_CM,
+        "ICD10PCS" => "2.16.840.1.113883.6.4",
+        "ICD9CM" => ICD_9_CM,
+        "CPT" | "CPT4" => "2.16.840.1.113883.6.12",
+        // HCPCS level I is CPT; only a level II code says level II is meant.
+        "HCPCS" if has_hcpcs_level_ii_form(code) => "2.16.840.1.113883.6.285",
+        "NDC" => "2.16.840.1.113883.6.69",
+        "CVX" => "2.16.840.1.113883.12.292",
+        "NUCC" | "HEALTHCAREPROVIDERTAXONOMY" => "2.16.840.1.113883.6.101",
+        "CDT" => "2.16.840.1.113883.6.13",
+        "NCITHESAURUS" | "NCIT" => "2.16.840.1.113883.3.26.1.1",
+        "UCUM" => "2.16.840.1.113883.6.8",
+        "HSLOC" | "HEALTHCARESERVICELOCATION" => "2.16.840.1.113883.6.259",
+        "SOPT" | "SOURCEOFPAYMENTTYPOLOGY" => "2.16.840.1.113883.3.221.5",
+        // ICD-10 and ICD-9 alone could be WHO's.
+        "ICD10" if has_icd_10_cm_form(code) => {
+            return Some((ICD_10_CM, SystemSource::AmbiguousName))
+        }
+        "ICD9" if has_icd_9_cm_form(code) => return Some((ICD_9_CM, SystemSource::AmbiguousName)),
+        _ => return None,
+    };
+    Some((oid, SystemSource::Name))
+}
+
+/// True if `code` has ICD-10-CM's form: a letter, a digit, a letter or digit, then optionally a
+/// period and one to four letters or digits (`I10`, `E11.9`, `T23.179A`). FHIR writes ICD codes
+/// with the period. A code that also has ICD-9-CM's form (`V70.0`) is ICD-9-CM's: an ICD-10-CM
+/// `V` code is complete only with a seventh character.
+fn has_icd_10_cm_form(code: &str) -> bool {
+    let alphanumeric = |b: &u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+    let form = match code.as_bytes() {
+        [first, second, third, rest @ ..] => {
+            first.is_ascii_uppercase()
+                && second.is_ascii_digit()
+                && alphanumeric(third)
+                && match rest {
+                    [] => true,
+                    [b'.', tail @ ..] => {
+                        (1..=4).contains(&tail.len()) && tail.iter().all(alphanumeric)
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    };
+    form && !has_icd_9_cm_form(code)
+}
+
+/// True if `code` has ICD-9-CM's form: a diagnosis code (three digits, `V` and two digits, or `E`
+/// and three digits) or a procedure code (two digits), then optionally a period and one or two
+/// digits, only one after an `E` code (`250.00`, `V58.61`, `E880.9`, `45.23`).
+fn has_icd_9_cm_form(code: &str) -> bool {
+    let (head, decimals) = match code.split_once('.') {
+        Some((head, decimals)) => (head, Some(decimals)),
+        None => (code, None),
+    };
+    let digits = |s: &str, len: usize| s.len() == len && s.bytes().all(|b| b.is_ascii_digit());
+    let most_decimals = match head.as_bytes() {
+        [b'E', ..] if digits(&head[1..], 3) => 1,
+        [b'V', ..] if digits(&head[1..], 2) => 2,
+        _ if digits(head, 3) || digits(head, 2) => 2,
+        _ => return false,
+    };
+    decimals.is_none_or(|d| (1..=most_decimals).any(|len| digits(d, len)))
+}
+
+/// True if `code` has HCPCS level II's form: a letter and four digits (`J3490`).
+fn has_hcpcs_level_ii_form(code: &str) -> bool {
+    match code.as_bytes() {
+        [letter, digits @ ..] => {
+            letter.is_ascii_uppercase()
+                && digits.len() == 4
+                && digits.iter().all(u8::is_ascii_digit)
+        }
+        [] => false,
     }
 }
 
@@ -657,6 +811,15 @@ mod tests {
     }
 
     #[test]
+    fn icd_9_cm_diagnosis_and_procedure_oids_share_one_system() {
+        for oid in ["2.16.840.1.113883.6.103", "2.16.840.1.113883.6.104"] {
+            assert_eq!(BuiltinTerminology.oid_to_uri(oid), Some(ICD_9_CM));
+        }
+        // HL7 retired 6.2 for ICD-9-CM, under another URI.
+        assert_eq!(BuiltinTerminology.oid_to_uri("2.16.840.1.113883.6.2"), None);
+    }
+
+    #[test]
     fn builtin_oids_are_unique() {
         for (i, (a, _)) in BUILTIN.iter().enumerate() {
             assert!(
@@ -677,5 +840,205 @@ mod tests {
         assert_eq!(t.loinc_class("bad"), None);
         assert_eq!(BuiltinTerminology.loinc_class("2345-7"), None);
         assert!(LoincTable::from_csv("A,B\n1,2\n").is_none());
+    }
+
+    const ICD_10_CM: &str = "http://hl7.org/fhir/sid/icd-10-cm";
+    const ICD_9_CM: &str = "http://hl7.org/fhir/sid/icd-9-cm";
+
+    fn system(
+        code_system: Option<&str>,
+        name: Option<&str>,
+        code: &str,
+    ) -> Option<(String, SystemSource)> {
+        BuiltinTerminology.system_for_code(code_system, name, code)
+    }
+
+    #[test]
+    fn an_oid_wins_then_a_urn_oid_then_a_known_uri_and_the_name_is_not_read() {
+        use SystemSource::{Oid, Uri, UrnOid};
+        const RXNORM: &str = "http://www.nlm.nih.gov/research/umls/rxnorm";
+        for (code_system, uri, source) in [
+            ("2.16.840.1.113883.6.96", "http://snomed.info/sct", Oid),
+            ("1.2.3", "urn:oid:1.2.3", Oid),
+            ("urn:oid:2.16.840.1.113883.6.90", ICD_10_CM, UrnOid),
+            ("urn:oid:1.2.3", "urn:oid:1.2.3", UrnOid),
+            ("http://loinc.org", "http://loinc.org", Uri),
+            (ICD_10_CM, ICD_10_CM, Uri),
+            (RXNORM, RXNORM, Uri),
+        ] {
+            assert_eq!(
+                system(Some(code_system), Some("SNOMED CT"), "E11.9"),
+                Some((uri.to_owned(), source)),
+                "{code_system}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_is_read_from_code_system_then_from_code_system_name() {
+        use SystemSource::{AmbiguousName, Name};
+        for (code_system, name, code, source) in [
+            (Some("ICD10CM"), Some("SNOMED CT"), "E11.9", Name),
+            (None, Some("ICD-10-CM"), "E11.9", Name),
+            (Some("not a system"), Some("ICD-10-CM"), "E11.9", Name),
+            (Some(""), Some("ICD-10-CM"), "E11.9", Name),
+            (Some("ICD10"), None, "E11.9", AmbiguousName),
+            (None, Some("ICD-10"), "E11.9", AmbiguousName),
+            // An ICD-10 code without ICD-10-CM's form leaves the choice to codeSystemName.
+            (Some("ICD10"), Some("ICD-10-CM"), "E119", Name),
+        ] {
+            assert_eq!(
+                system(code_system, name, code),
+                Some((ICD_10_CM.to_owned(), source)),
+                "{code_system:?} {name:?} {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_system_without_an_oid_a_known_uri_or_a_known_name() {
+        for (code_system, name, code) in [
+            (None, None, "E11.9"),
+            (Some("ICD10"), None, "250.00"),
+            (Some("urn:oid:not-an-oid"), None, "1"),
+            (Some("http://example.org/codes"), None, "1"),
+            (Some("http://loinc.org/"), None, "8480-6"),
+            (None, Some("Local codes"), "1"),
+            // WHO's ICD-10 and ICD-9 have no row in the table.
+            (None, Some("WHO ICD-10"), "E11.9"),
+            (None, Some("WHO ICD-9"), "250.00"),
+            // HL7 v3 vocabulary is not read by name.
+            (None, Some("HL7 ActCode"), "AMB"),
+        ] {
+            assert_eq!(
+                system(code_system, name, code),
+                None,
+                "{code_system:?} {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn well_known_names_in_any_spelling_map_to_their_systems() {
+        const SNOMED: &str = "http://snomed.info/sct";
+        const RXNORM: &str = "http://www.nlm.nih.gov/research/umls/rxnorm";
+        const ICD_10_PCS: &str = "http://www.cms.gov/Medicare/Coding/ICD10";
+        const CPT: &str = "http://www.ama-assn.org/go/cpt";
+        const NUCC: &str = "http://nucc.org/provider-taxonomy";
+        const NCI: &str = "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl";
+        const HSLOC: &str = "https://www.cdc.gov/nhsn/cdaportal/terminology/codesystem/hsloc.html";
+        const SOPT: &str = "https://nahdo.org/sopt";
+        for (name, uri) in [
+            ("ICD10CM", ICD_10_CM),
+            ("ICD10-CM", ICD_10_CM),
+            ("ICD-10-CM", ICD_10_CM),
+            ("icd 10 cm", ICD_10_CM),
+            ("ICD 10-CM", ICD_10_CM),
+            ("ICD.10.CM", ICD_10_CM),
+            ("ICD-10-PCS", ICD_10_PCS),
+            ("ICD10PCS", ICD_10_PCS),
+            ("ICD9CM", ICD_9_CM),
+            ("ICD-9-CM", ICD_9_CM),
+            ("ICD9-CM", ICD_9_CM),
+            ("ICD-9CM", ICD_9_CM),
+            ("icd 9 cm", ICD_9_CM),
+            ("SNOMED", SNOMED),
+            ("SNOMED-CT", SNOMED),
+            ("SNOMEDCT", SNOMED),
+            ("SNOMED CT", SNOMED),
+            ("snomed ct", SNOMED),
+            ("SNOMEDCT_US", SNOMED),
+            ("LOINC", "http://loinc.org"),
+            ("RxNorm", RXNORM),
+            ("RXNORM", RXNORM),
+            ("CPT", CPT),
+            ("CPT-4", CPT),
+            ("CPT4", CPT),
+            ("NDC", "http://hl7.org/fhir/sid/ndc"),
+            ("CVX", "http://hl7.org/fhir/sid/cvx"),
+            ("NUCC", NUCC),
+            ("Healthcare Provider Taxonomy", NUCC),
+            ("Health Care Provider Taxonomy", NUCC),
+            ("CDT", "http://www.ada.org/cdt"),
+            ("NCI Thesaurus", NCI),
+            ("NCIt", NCI),
+            ("UCUM", "http://unitsofmeasure.org"),
+            ("HSLOC", HSLOC),
+            ("Healthcare Service Location", HSLOC),
+            ("SOPT", SOPT),
+            ("Source of Payment Typology", SOPT),
+        ] {
+            assert_eq!(
+                system(None, Some(name), "1"),
+                Some((uri.to_owned(), SystemSource::Name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn icd_10_alone_is_icd_10_cm_only_for_a_code_of_its_form() {
+        for code in ["I10", "E11.9", "C4A.0", "J45.909", "T23.179A", "U07.1"] {
+            assert_eq!(
+                system(None, Some("ICD-10"), code),
+                Some((ICD_10_CM.to_owned(), SystemSource::AmbiguousName)),
+                "{code}"
+            );
+        }
+        // ICD-9 codes (a V code like V70.0 too), codes without the period, ICD-10-PCS codes,
+        // lower case, too short or too long, and WHO's dagger and asterisk marks.
+        for code in [
+            "250.00",
+            "E880.9",
+            "V70.0",
+            "45.23",
+            "E119",
+            "0DTJ4ZZ",
+            "e11.9",
+            "E1",
+            "E11.",
+            "T23.179AB",
+            "A17.0†",
+            "G01*",
+        ] {
+            assert_eq!(system(None, Some("ICD-10"), code), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn icd_9_alone_is_icd_9_cm_only_for_a_code_of_its_form() {
+        // Diagnosis codes, V and E codes, and procedure codes.
+        for code in [
+            "250.00", "401.9", "042", "V58.61", "V70.0", "E880.9", "45.23", "00.66",
+        ] {
+            assert_eq!(
+                system(None, Some("ICD-9"), code),
+                Some((ICD_9_CM.to_owned(), SystemSource::AmbiguousName)),
+                "{code}"
+            );
+        }
+        // ICD-10 codes, codes without the period, too many decimals, and lower case.
+        for code in [
+            "E11.9", "I10", "J45.909", "T23.179A", "Z68.27", "25000", "250.", "250.000", "E880.99",
+            "e880.9", "4523",
+        ] {
+            assert_eq!(system(None, Some("ICD-9"), code), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn hcpcs_is_level_ii_only_for_a_code_of_its_form() {
+        const LEVEL_II: &str = "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets";
+        for code in ["J3490", "G0438", "A0021"] {
+            assert_eq!(
+                system(None, Some("HCPCS"), code),
+                Some((LEVEL_II.to_owned(), SystemSource::Name)),
+                "{code}"
+            );
+        }
+        // CPT codes (HCPCS level I) and codes of neither form.
+        for code in ["99213", "0001F", "J349", "J34900", "j3490", ""] {
+            assert_eq!(system(None, Some("HCPCS"), code), None, "{code}");
+        }
     }
 }

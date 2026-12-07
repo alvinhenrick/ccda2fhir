@@ -2,7 +2,7 @@
 //! FHIR CodeableConcept" table.
 
 use ccda_model::Code;
-use ccda_terminology::{is_oid, Terminology};
+use ccda_terminology::{SystemSource, Terminology};
 use serde_json::{json, Map, Value};
 
 use crate::Report;
@@ -20,11 +20,34 @@ fn coding(
         return None;
     }
     let mut coding = Map::new();
-    match code.code_system.as_deref() {
-        Some(oid) if is_oid(oid) => {
-            coding.insert("system".into(), json!(terminology.system_for_oid(oid)));
+    match terminology.system_for_code(
+        code.code_system.as_deref(),
+        code.code_system_name.as_deref(),
+        value,
+    ) {
+        Some((system, source)) => {
+            match source {
+                SystemSource::Oid => {}
+                SystemSource::UrnOid => report.info(
+                    "coding.system.from-urn-oid",
+                    "a codeSystem is an OID written as a urn:oid: URI; the OID was mapped as usual",
+                ),
+                SystemSource::Uri => report.info(
+                    "coding.system.from-uri",
+                    "a codeSystem is a FHIR system URI instead of an OID; it was used as the coding system",
+                ),
+                SystemSource::Name => report.info(
+                    "coding.system.from-name",
+                    "a code system was named instead of given as an OID; the coding system was taken from the name",
+                ),
+                SystemSource::AmbiguousName => report.warn(
+                    "coding.system.from-ambiguous-name",
+                    "a code system name can mean more than one code system; the one US documents mean by it was assumed from the code's form",
+                ),
+            }
+            coding.insert("system".into(), json!(system));
         }
-        Some(_) => report.warn(
+        None if code.code_system.is_some() => report.warn(
             "coding.system.invalid",
             "a codeSystem is not an OID; the coding system was omitted",
         ),
@@ -64,21 +87,58 @@ fn coding(
 }
 
 fn is_nucc_grouping(code: &Code, terminology: &dyn Terminology) -> bool {
-    let (Some(value), Some(oid)) = (code.code.as_deref(), code.code_system.as_deref()) else {
+    let Some(value) = code.code.as_deref().map(str::trim) else {
         return false;
     };
-    let v = value.trim().as_bytes();
+    let v = value.as_bytes();
     v.len() == 10
         && v[..9].iter().all(u8::is_ascii_digit)
         && v[9] == b'X'
-        && is_oid(oid)
-        && terminology.system_for_oid(oid) == "http://nucc.org/provider-taxonomy"
+        && terminology
+            .system_for_code(
+                code.code_system.as_deref(),
+                code.code_system_name.as_deref(),
+                value,
+            )
+            .is_some_and(|(system, _)| system == "http://nucc.org/provider-taxonomy")
+}
+
+/// The display name that stands in for text when nothing in a coded value has a code: the
+/// value's own, else the first translation's. It counts only when the value, and the translation
+/// it is on, have no `nullFlavor` or one that says the value exists but is not in the code
+/// system (INV, OTH, UNC). The other flavors say there is no value to name.
+fn uncoded_display<'a>(code: &'a Code, report: &mut Report) -> Option<&'a str> {
+    let names_a_value =
+        |c: &Code| matches!(c.null_flavor.as_deref(), None | Some("INV" | "OTH" | "UNC"));
+    let displays: Vec<(&str, bool)> = std::iter::once(code)
+        .chain(code.translations.iter())
+        .filter_map(|c| {
+            let display = c.display_name.as_deref()?.trim();
+            (!display.is_empty()).then_some((display, names_a_value(code) && names_a_value(c)))
+        })
+        .collect();
+    let display = displays
+        .iter()
+        .find_map(|&(display, usable)| usable.then_some(display));
+    match display {
+        Some(_) => report.info(
+            "coding.display.text-only",
+            "a coded value has a display name but no code; the display name was kept as text and the code system left out",
+        ),
+        None if !displays.is_empty() => report.info(
+            "coding.null-flavor.display-dropped",
+            "a coded value has a display name but no code, and a nullFlavor that says it has no value; the display name was left out",
+        ),
+        None => {}
+    }
+    display
 }
 
 /// Map a coded value (and its translations) to a FHIR `CodeableConcept`.
 ///
-/// Returns `None` if there is no code, no translation with a code, and no text. A coded value
-/// with only a `nullFlavor` is the caller's to handle (a data-absent-reason on the element).
+/// Returns `None` if there is no code, no translation with a code, no text, and no display name
+/// that can stand in for text. A coded value with only a `nullFlavor` is the caller's to handle
+/// (a data-absent-reason on the element).
 pub fn map_codeable_concept(
     code: &Code,
     terminology: &dyn Terminology,
@@ -113,7 +173,10 @@ pub fn map_codeable_concept(
     }
 
     if codings.is_empty() && code.original_text.is_none() && grouping_text.is_none() {
-        return None;
+        // A display name with no code is not a valid coded value, but it is the document's name
+        // for the value.
+        let display = uncoded_display(code, report)?;
+        return Some(json!({ "text": display }));
     }
     let mut concept = Map::new();
     if !codings.is_empty() {
@@ -248,6 +311,93 @@ mod tests {
         assert!(!r.issues[0].message.contains("Secret"));
     }
 
+    fn named(system: Option<&str>, name: Option<&str>, value: &str) -> Code {
+        Code {
+            code: Some(value.into()),
+            code_system: system.map(Into::into),
+            code_system_name: name.map(Into::into),
+            ..Code::default()
+        }
+    }
+
+    #[test]
+    fn a_system_given_as_a_uri_or_a_name_is_recovered_and_reported() {
+        use crate::Severity::{Info, Warning};
+        const ICD_10_CM: &str = "http://hl7.org/fhir/sid/icd-10-cm";
+        const NAME: &str = "coding.system.from-name";
+        const AMBIGUOUS: &str = "coding.system.from-ambiguous-name";
+        const URI: &str = "coding.system.from-uri";
+        const URN_OID: &str = "coding.system.from-urn-oid";
+        for (system, name, issue, severity) in [
+            (Some("ICD10CM"), None, NAME, Info),
+            (Some("ICD-10-CM"), None, NAME, Info),
+            (None, Some("ICD-10-CM"), NAME, Info),
+            (Some("Secret-system"), Some("ICD-10-CM"), NAME, Info),
+            (Some("ICD10"), None, AMBIGUOUS, Warning),
+            (None, Some("ICD-10"), AMBIGUOUS, Warning),
+            (Some(ICD_10_CM), None, URI, Info),
+            (Some("urn:oid:2.16.840.1.113883.6.90"), None, URN_OID, Info),
+        ] {
+            let case = format!("{system:?} {name:?}");
+            let (v, r) = map(&named(system, name, "E11.9"));
+            assert_eq!(v.unwrap()["coding"][0]["system"], ICD_10_CM, "{case}");
+            assert_eq!(r.issues.len(), 1, "{case}");
+            assert_eq!(r.issues[0].code, issue, "{case}");
+            assert_eq!(r.issues[0].severity, severity, "{case}");
+            // The report never carries what the document wrote.
+            for written in [system, name].into_iter().flatten() {
+                assert!(!r.issues[0].message.contains(written), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_valid_oid_wins_over_the_name_and_an_unusable_name_still_warns() {
+        let mut c = code("44054006", "2.16.840.1.113883.6.96");
+        c.code_system_name = Some("ICD-10-CM".into());
+        let (v, r) = map(&c);
+        assert_eq!(v.unwrap()["coding"][0]["system"], "http://snomed.info/sct");
+        assert!(r.issues.is_empty());
+
+        const INVALID: &str = "coding.system.invalid";
+        const MISSING: &str = "coding.system.missing";
+        for (system, name, value, issue) in [
+            (Some("ICD10"), None, "250.00", INVALID),
+            (None, Some("ICD-10"), "250.00", MISSING),
+            (None, Some("HCPCS"), "99213", MISSING),
+            (Some("http://example.org/codes"), None, "A", INVALID),
+            (None, Some("Local codes"), "A", MISSING),
+        ] {
+            let case = format!("{system:?} {name:?}");
+            let (v, r) = map(&named(system, name, value));
+            assert!(v.unwrap()["coding"][0].get("system").is_none(), "{case}");
+            assert_eq!(r.issues.len(), 1, "{case}");
+            assert_eq!(r.issues[0].code, issue, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_recovered_system_gets_its_official_display_and_the_nucc_grouping_check() {
+        let mut c = named(Some("ICD10CM"), None, "I10");
+        c.display_name = Some("Hypertension".into());
+        let v = map(&c).0.unwrap();
+        assert_eq!(
+            v["coding"][0]["display"],
+            "Essential (primary) hypertension"
+        );
+        assert_eq!(v["text"], "Hypertension");
+
+        let mut c = named(None, Some("NUCC"), "200000000X");
+        c.display_name = Some("Allopathic & Osteopathic Physicians".into());
+        let (v, r) = map(&c);
+        assert_eq!(
+            v.unwrap(),
+            json!({ "text": "Allopathic & Osteopathic Physicians" })
+        );
+        assert_eq!(r.issues.len(), 1);
+        assert_eq!(r.issues[0].code, "coding.nucc-grouping.text-only");
+    }
+
     #[test]
     fn unresolved_original_text_reference_is_noted() {
         let mut c = code("A", "1.2.3");
@@ -278,5 +428,91 @@ mod tests {
         };
         let v = map(&c).0.unwrap();
         assert_eq!(v["coding"][0]["system"], "http://snomed.info/sct");
+    }
+
+    /// A coded value with a display name but no code, as some senders write it.
+    fn uncoded(display: &str) -> Code {
+        Code {
+            code_system: Some("2.16.840.1.113883.6.96".into()),
+            display_name: Some(display.into()),
+            ..Code::default()
+        }
+    }
+
+    #[test]
+    fn a_display_name_without_a_code_becomes_the_text() {
+        let (v, r) = map(&uncoded(" Latex "));
+        assert_eq!(v.unwrap(), json!({ "text": "Latex" }));
+        assert_eq!(r.issues.len(), 1);
+        assert_eq!(r.issues[0].code, "coding.display.text-only");
+        assert_eq!(r.issues[0].severity, crate::Severity::Info);
+        assert!(!r.issues[0].message.contains("Latex"));
+
+        // A blank code is no code.
+        let mut c = uncoded("Latex");
+        c.code = Some(" ".into());
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
+    }
+
+    #[test]
+    fn an_empty_display_name_is_not_text() {
+        let (v, r) = map(&uncoded("  "));
+        assert_eq!(v, None);
+        assert!(r.issues.is_empty());
+    }
+
+    #[test]
+    fn a_translation_display_name_is_used_when_the_value_has_none() {
+        let c = Code {
+            null_flavor: Some("OTH".into()),
+            translations: vec![uncoded(""), uncoded("Latex"), uncoded("Rubber")],
+            ..Code::default()
+        };
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
+
+        let mut c = uncoded("Latex");
+        c.translations = vec![uncoded("Rubber")];
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
+    }
+
+    #[test]
+    fn original_text_wins_over_a_display_name() {
+        let mut c = uncoded("Latex");
+        c.original_text = Some("Latex gloves".into());
+        let (v, r) = map(&c);
+        assert_eq!(v.unwrap(), json!({ "text": "Latex gloves" }));
+        assert!(r.issues.is_empty());
+    }
+
+    #[test]
+    fn a_display_name_is_used_only_with_a_null_flavor_that_says_the_value_exists() {
+        for nf in ["OTH", "UNC", "INV"] {
+            let mut c = uncoded("Latex");
+            c.null_flavor = Some(nf.into());
+            assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }), "{nf}");
+        }
+        for nf in ["UNK", "NI", "ASKU", "NAV", "NASK", "MSK", "NA"] {
+            let mut c = uncoded("Unknown");
+            c.null_flavor = Some(nf.into());
+            let (v, r) = map(&c);
+            assert_eq!(v, None, "{nf}");
+            assert_eq!(r.issues.len(), 1, "{nf}");
+            assert_eq!(r.issues[0].code, "coding.null-flavor.display-dropped");
+            assert!(!r.issues[0].message.contains("Unknown"));
+        }
+        // The value's nullFlavor covers its translations, and a translation's covers itself.
+        let mut c = uncoded("Unknown");
+        c.null_flavor = Some("UNK".into());
+        c.translations = vec![uncoded("Latex")];
+        let (v, r) = map(&c);
+        assert_eq!(v, None);
+        assert_eq!(r.issues[0].code, "coding.null-flavor.display-dropped");
+        let mut unknown = uncoded("Unknown");
+        unknown.null_flavor = Some("UNK".into());
+        let c = Code {
+            translations: vec![unknown, uncoded("Latex")],
+            ..Code::default()
+        };
+        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
     }
 }

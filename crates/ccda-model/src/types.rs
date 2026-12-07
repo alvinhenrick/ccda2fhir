@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use roxmltree::Node;
 
-use crate::xml::{attr, child, children, is_hl7, text_of, XSI_NS};
+use crate::xml::{attr, child, children, text_of, XSI_NS};
 
 /// `<templateId root=".." extension=".."/>`: names the rules a node conforms to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub struct Code {
     pub code: Option<String>,
     /// OID of the code system.
     pub code_system: Option<String>,
+    /// `codeSystemName`: the common name of the code system.
+    pub code_system_name: Option<String>,
     /// Display name for the code.
     pub display_name: Option<String>,
     /// Text from `originalText`: either written there, or resolved from the section narrative.
@@ -190,6 +192,7 @@ pub(crate) fn parse_code(node: &Node, narrative: &Narrative) -> Code {
     Code {
         code: attr(node, "code"),
         code_system: attr(node, "codeSystem"),
+        code_system_name: attr(node, "codeSystemName"),
         display_name: attr(node, "displayName"),
         original_text: own_text
             .or_else(|| reference.as_deref().and_then(|r| resolve(r, narrative))),
@@ -290,19 +293,4 @@ pub(crate) fn parse_value(node: &Node, narrative: &Narrative) -> Value {
             xsi_type: xsi_type.map(str::to_owned),
         },
     }
-}
-
-/// True for the statement element names we recognize.
-pub(crate) fn is_statement_element(node: &Node) -> bool {
-    [
-        "act",
-        "observation",
-        "substanceAdministration",
-        "supply",
-        "procedure",
-        "encounter",
-        "organizer",
-    ]
-    .iter()
-    .any(|name| is_hl7(node, name))
 }

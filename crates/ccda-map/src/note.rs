@@ -3,7 +3,7 @@
 //! Rules come from the IG page "CF-notes". The note body is embedded as base64 in
 //! `content.attachment.data`. Narrative the note refers to keeps its markup as XHTML
 //! (`application/xhtml+xml`, as the IG says); a note with only plain text, or one that asks for another media type, is
-//! `text/plain`. See ADR 0064.
+//! `text/plain`. See ADR 0064. A note with no usable body is left out (ADR 0074).
 
 use ccda_model::{ClinicalDocument, Statement, StatementKind};
 use serde_json::{json, Map, Value};
@@ -31,7 +31,7 @@ pub fn map_notes(doc: &ClinicalDocument, ctx: &mut Context) -> Vec<Value> {
         for entry in &section.entries {
             let s = &entry.statement;
             if s.kind == StatementKind::Act && s.has_template(NOTE_ACTIVITY) {
-                out.push(map_note(s, ctx));
+                out.extend(map_note(s, ctx));
             }
         }
     }
@@ -116,7 +116,16 @@ fn attachment(s: &Statement, ctx: &mut Context) -> Option<Value> {
     }))
 }
 
-fn map_note(s: &Statement, ctx: &mut Context) -> Value {
+/// `None` for a note with no usable body. `content` is required, and a DocumentReference
+/// without it points at nothing, so none is created.
+fn map_note(s: &Statement, ctx: &mut Context) -> Option<Value> {
+    let Some(attachment) = attachment(s, ctx) else {
+        ctx.report.warn(
+            "note.content.missing",
+            "a note has no usable body text; no DocumentReference was created",
+        );
+        return None;
+    };
     let mut r = Map::new();
     r.insert("resourceType".into(), json!("DocumentReference"));
     r.insert("id".into(), json!(ctx.next_id("documentreference")));
@@ -169,15 +178,7 @@ fn map_note(s: &Statement, ctx: &mut Context) -> Value {
         );
     }
 
-    match attachment(s, ctx) {
-        Some(att) => {
-            r.insert("content".into(), json!([{ "attachment": att }]));
-        }
-        None => ctx.report.warn(
-            "note.content.missing",
-            "a note has no body text; content could not be set",
-        ),
-    }
+    r.insert("content".into(), json!([{ "attachment": attachment }]));
 
     // The IG maps the id of a referenced external document to `relatesTo.target.identifier`. But
     // R4 requires `relatesTo.code` (replaces, transforms, signs, appends) and the source gives no
@@ -213,7 +214,7 @@ fn map_note(s: &Statement, ctx: &mut Context) -> Value {
     if !context.is_empty() {
         r.insert("context".into(), Value::Object(context));
     }
-    Value::Object(r)
+    Some(Value::Object(r))
 }
 
 #[cfg(test)]
@@ -326,9 +327,46 @@ mod tests {
             r#"<text mediaType="text/rtf" representation="B64">not base64!</text>"#,
             "",
         );
-        assert!(out[0].get("content").is_none());
+        assert!(out.is_empty());
         let codes: Vec<_> = report.issues.iter().map(|i| i.code).collect();
         assert!(codes.contains(&"note.content.invalid-base64"));
+        assert!(codes.contains(&"note.content.missing"));
+    }
+
+    #[test]
+    fn a_note_with_no_body_is_left_out() {
+        let author = r#"<author><time value="20160908083215-0500"/><assignedAuthor>
+  <id root="2.16.840.1.113883.4.6" extension="1234567893"/>
+  <assignedPerson><name><family>Specialist</family></name></assignedPerson>
+</assignedAuthor></author>"#;
+        let doc = format!(
+            r##"<ClinicalDocument xmlns="urn:hl7-org:v3"><component><structuredBody><component><section>
+<code code="34109-9" codeSystem="2.16.840.1.113883.6.1"/>
+<text><paragraph ID="n1">Patient did well.</paragraph></text>
+<entry><act classCode="ACT" moodCode="EVN">
+  <templateId root="2.16.840.1.113883.10.20.22.4.202"/>
+  <code code="34109-9" codeSystem="2.16.840.1.113883.6.1"/>
+  <statusCode code="completed"/>{author}
+</act></entry>
+<entry><act classCode="ACT" moodCode="EVN">
+  <templateId root="2.16.840.1.113883.10.20.22.4.202"/>
+  <code code="34109-9" codeSystem="2.16.840.1.113883.6.1"/>
+  <text><reference value="#n1"/></text><statusCode code="completed"/>
+</act></entry></section></component></structuredBody></component></ClinicalDocument>"##
+        );
+        let d = ccda_model::parse(doc.as_bytes()).unwrap();
+        let mut report = Report::default();
+        let mut ctx = Context::new(&BuiltinTerminology, &mut report, "doc");
+        let out = map_notes(&d, &mut ctx);
+        // Only the note with a body is kept, and the other's author is not mapped on its own.
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], "documentreference-1");
+        assert!(out[0]["content"][0]["attachment"]["data"].is_string());
+        assert!(ctx.take_extra().is_empty());
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "note.content.missing"));
     }
 
     #[test]
