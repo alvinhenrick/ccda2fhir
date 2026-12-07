@@ -30,6 +30,7 @@ mod health_concern;
 mod identifier;
 mod imaging;
 mod immunization;
+mod interval;
 mod location;
 mod medication;
 mod note;

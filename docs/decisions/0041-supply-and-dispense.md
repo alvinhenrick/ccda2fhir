@@ -18,3 +18,5 @@ only reported as unsupported.
   anything else is `unknown` and reported as `dispense.status.unmapped`.
 - No US Core MedicationDispense profile is claimed: it needs elements C-CDA does not carry.
 - The model reads `product` as well as `consumable`, since supply acts use `product`.
+
+Since ADR 0079 a supply order's point `value` is both ends of `validityPeriod`.

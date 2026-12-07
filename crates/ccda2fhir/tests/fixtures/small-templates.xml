@@ -141,6 +141,14 @@
               <effectiveTime value="20250301101500-0500"/>
             </encounter>
           </entry>
+          <entry>
+            <encounter classCode="ENC" moodCode="APT">
+              <templateId root="2.16.840.1.113883.10.20.22.4.40"/>
+              <id root="1.3.6.1.4.1.22812.3.3" extension="APPT-2"/>
+              <code code="99213" codeSystem="2.16.840.1.113883.6.12"/>
+              <statusCode code="active"/>
+            </encounter>
+          </entry>
         </section>
       </component>
     </structuredBody>

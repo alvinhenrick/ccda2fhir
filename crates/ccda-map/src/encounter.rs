@@ -8,6 +8,7 @@ use ccda_model::{ClinicalDocument, Statement, StatementKind, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, register_practitioner, AuthorFields};
+use crate::interval::as_period;
 use crate::problem::map_encounter_diagnosis;
 use crate::util::nested;
 use crate::{
@@ -225,25 +226,12 @@ fn map_activity(s: &Statement, ctx: &mut Context, out: &mut Vec<Value>) {
         }
     }
 
-    // period
-    if let Some(t) = &s.effective_time {
-        let mut period = Map::new();
-        let start = t
-            .value
-            .as_deref()
-            .or_else(|| t.low.as_ref().and_then(|l| l.value.as_deref()));
-        let end = t
-            .value
-            .as_deref()
-            .or_else(|| t.high.as_ref().and_then(|h| h.value.as_deref()));
-        for (key, raw) in [("start", start), ("end", end)] {
-            if let Some(d) = raw.and_then(|raw| map_datetime(raw, ctx.report)) {
-                period.insert(key.into(), json!(d));
-            }
-        }
-        if !period.is_empty() {
-            r.insert("period".into(), Value::Object(period));
-        }
+    if let Some(period) = s
+        .effective_time
+        .as_ref()
+        .and_then(|t| as_period(t, map_datetime, ctx.report))
+    {
+        r.insert("period".into(), period);
     }
     r.insert("subject".into(), json!({ "reference": ctx.patient }));
 
@@ -261,7 +249,14 @@ fn map_activity(s: &Statement, ctx: &mut Context, out: &mut Vec<Value>) {
     let mut participants: Vec<Value> = Vec::new();
     for performer in &s.performers {
         if let Some(reference) = register_practitioner(performer, ctx) {
-            let entry = json!({ "individual": { "reference": reference } });
+            let mut entry = json!({ "individual": { "reference": reference } });
+            if let Some(period) = performer
+                .time
+                .as_ref()
+                .and_then(|t| as_period(t, map_datetime, ctx.report))
+            {
+                entry["period"] = period;
+            }
             if !participants.contains(&entry) {
                 participants.push(entry);
             }
@@ -270,13 +265,24 @@ fn map_activity(s: &Statement, ctx: &mut Context, out: &mut Vec<Value>) {
     if !participants.is_empty() {
         r.insert("participant".into(), json!(participants));
     }
-    let locations: Vec<Value> = s
+    let mut locations: Vec<Value> = Vec::new();
+    for p in s
         .participants
         .iter()
         .filter(|p| p.type_code.as_deref() == Some("LOC"))
-        .filter_map(|p| crate::location::register_location(p, ctx))
-        .map(|reference| json!({ "location": { "reference": reference } }))
-        .collect();
+    {
+        if let Some(reference) = crate::location::register_location(p, ctx) {
+            let mut location = json!({ "location": { "reference": reference } });
+            if let Some(period) = p
+                .time
+                .as_ref()
+                .and_then(|t| as_period(t, map_datetime, ctx.report))
+            {
+                location["period"] = period;
+            }
+            locations.push(location);
+        }
+    }
     if !locations.is_empty() {
         r.insert("location".into(), json!(locations));
     }
@@ -420,6 +426,83 @@ mod tests {
         let (out, _) = run(&doc(CPT, r#"<effectiveTime value="20240101"/>"#));
         assert_eq!(out[0]["period"]["start"], "2024-01-01");
         assert_eq!(out[0]["period"]["end"], "2024-01-01");
+    }
+
+    #[test]
+    fn width_gives_the_end_and_a_reversed_period_loses_it() {
+        let has = |report: &Report, code: &str| report.issues.iter().any(|i| i.code == code);
+        let (out, report) = run(&doc(
+            CPT,
+            r#"<effectiveTime><low value="202401010900-0500"/><width value="30" unit="min"/></effectiveTime>"#,
+        ));
+        assert_eq!(
+            out[0]["period"],
+            json!({ "start": "2024-01-01T09:00:00-05:00", "end": "2024-01-01T09:30:00-05:00" })
+        );
+        assert!(!has(&report, "interval.width.unsupported"));
+        let (out, report) = run(&doc(
+            CPT,
+            r#"<effectiveTime><low value="20240105"/><high value="20240101"/></effectiveTime>"#,
+        ));
+        assert_eq!(out[0]["period"], json!({ "start": "2024-01-05" }));
+        assert!(has(&report, "interval.reversed"));
+        // A midpoint is neither end.
+        let (out, report) = run(&doc(
+            CPT,
+            r#"<effectiveTime><center value="20240101"/></effectiveTime>"#,
+        ));
+        assert!(out[0].get("period").is_none());
+        assert!(has(&report, "interval.center.unsupported"));
+    }
+
+    #[test]
+    fn participant_and_location_times_are_their_periods() {
+        let performer = |time: &str| {
+            format!(
+                r#"<performer>{time}<assignedEntity><id root="2.16.840.1.113883.4.6" extension="1234567893"/><assignedPerson><name><given>Pat</given><family>Doe</family></name></assignedPerson></assignedEntity></performer>"#
+            )
+        };
+        let location = r#"<participant typeCode="LOC"><time><low value="20240101"/><width value="2" unit="d"/></time><participantRole classCode="SDLOC"><templateId root="2.16.840.1.113883.10.20.22.4.32"/><playingEntity classCode="PLC"><name>Clinic</name></playingEntity></participantRole></participant>"#;
+        let (out, _) = run(&doc(
+            CPT,
+            &format!(
+                "{}{}{location}",
+                performer(
+                    r#"<time><low value="202401010900-0500"/><high value="202401010930-0500"/></time>"#
+                ),
+                performer(r#"<time value="20240102"/>"#)
+            ),
+        ));
+        assert_eq!(
+            out[0]["participant"][0]["period"],
+            json!({ "start": "2024-01-01T09:00:00-05:00", "end": "2024-01-01T09:30:00-05:00" })
+        );
+        assert_eq!(
+            out[0]["participant"][1]["period"],
+            json!({ "start": "2024-01-02", "end": "2024-01-02" })
+        );
+        assert_eq!(
+            out[0]["location"][0]["period"],
+            json!({ "start": "2024-01-01", "end": "2024-01-03" })
+        );
+
+        let xml = r#"<ClinicalDocument xmlns="urn:hl7-org:v3"><componentOf><encompassingEncounter>
+<id root="1.2.3" extension="E-2"/><effectiveTime value="20240101"/>
+<encounterParticipant typeCode="ATND"><time><low value="20240101"/><high value="20240102"/></time><assignedEntity><id root="2.16.840.1.113883.4.6" extension="1234567893"/><assignedPerson><name><given>Pat</given><family>Doe</family></name></assignedPerson></assignedEntity></encounterParticipant>
+</encompassingEncounter></componentOf><component><structuredBody><component><section/></component></structuredBody></component></ClinicalDocument>"#;
+        let d = ccda_model::parse(xml.as_bytes()).unwrap();
+        let mut report = Report::default();
+        let mut ctx = Context::new(&BuiltinTerminology, &mut report, "doc");
+        let mut out = Vec::new();
+        map_encompassing_encounter(&d, &mut ctx, &mut out);
+        let encounter = out
+            .iter()
+            .find(|r| r["resourceType"] == "Encounter")
+            .unwrap();
+        assert_eq!(
+            encounter["participant"][0]["period"],
+            json!({ "start": "2024-01-01", "end": "2024-01-02" })
+        );
     }
 
     #[test]

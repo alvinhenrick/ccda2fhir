@@ -647,7 +647,10 @@ mod tests {
         let doc = parse(xml.as_bytes()).unwrap();
         let authors = &doc.sections[0].entries[0].statement.authors;
         assert_eq!(authors.len(), 2);
-        assert_eq!(authors[0].time.as_deref(), Some("20200101120000-0500"));
+        assert_eq!(
+            authors[0].time.as_ref().and_then(|t| t.value.as_deref()),
+            Some("20200101120000-0500")
+        );
         assert_eq!(authors[0].ids[0].extension.as_deref(), Some("1234567893"));
         assert_eq!(authors[0].given, ["Pat"]);
         assert_eq!(authors[0].family.as_deref(), Some("Doe"));
@@ -699,7 +702,14 @@ mod tests {
         );
         assert!(first.dose_range.is_none());
         assert!(first.administration_unit_code.is_some());
-        assert_eq!(first.performers[0].time.as_deref(), Some("20200101"));
+        assert_eq!(
+            first.performers[0]
+                .time
+                .as_ref()
+                .and_then(|t| t.low.as_ref())
+                .and_then(|l| l.value.as_deref()),
+            Some("20200101")
+        );
         assert_eq!(first.performers[0].family.as_deref(), Some("Doe"));
         let consumable = first.consumable.as_ref().unwrap();
         assert_eq!(consumable.lot_number.as_deref(), Some("LOT1"));
@@ -809,6 +819,37 @@ mod tests {
             .map(|s| s.title.clone().unwrap())
             .collect();
         assert_eq!(titles, ["Problems", "Sub"]);
+    }
+
+    #[test]
+    fn intervals_keep_their_center_and_width() {
+        let xml = r#"<ClinicalDocument xmlns="urn:hl7-org:v3">
+<recordTarget><patientRole><addr><city>Town</city><useablePeriod><low value="2020"/><width value="1" unit="d"/></useablePeriod></addr>
+<patient><name><given>Ann</given><validTime><center value="2021"/></validTime></name></patient></patientRole></recordTarget>
+<component><structuredBody><component><section><entry><observation classCode="OBS" moodCode="EVN">
+<effectiveTime><center value="20240110"/><width value="4" unit="d"/></effectiveTime>
+<participant typeCode="LOC"><time><low value="2022"/><high value="2023"/></time></participant>
+</observation></entry></section></component></structuredBody></component></ClinicalDocument>"#;
+        let doc = parse(xml.as_bytes()).unwrap();
+        let s = &doc.all_sections()[0].entries[0].statement;
+        let time = s.effective_time.as_ref().unwrap();
+        assert_eq!(
+            time.center.as_ref().and_then(|c| c.value.as_deref()),
+            Some("20240110")
+        );
+        assert_eq!(
+            time.width.as_ref().and_then(|w| w.unit.as_deref()),
+            Some("d")
+        );
+        let participant = s.participants[0].time.as_ref().unwrap();
+        assert_eq!(
+            participant.high.as_ref().and_then(|h| h.value.as_deref()),
+            Some("2023")
+        );
+        let address = doc.patient.addresses[0].useable_period.as_ref().unwrap();
+        assert!(address.width.is_some());
+        let name = doc.patient.names[0].valid_time.as_ref().unwrap();
+        assert!(name.center.is_some());
     }
 
     #[test]

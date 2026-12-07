@@ -397,6 +397,10 @@
   },
   "report": [
     {
+      "code": "participant.time.unsupported",
+      "severity": "warning"
+    },
+    {
       "code": "organization.active.assumed",
       "severity": "info"
     },

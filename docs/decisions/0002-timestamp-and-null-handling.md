@@ -42,3 +42,5 @@ offers options, the choice is recorded here.
 ## Update (docs refresh)
 
 References into the section narrative are resolved when the narrative has the referenced element; one that cannot be found is reported as `coding.original-text.reference-unresolved`.
+
+Timestamps in ISO 8601, RFC 3339 and RFC 5322 forms are read as the `TS` they stand for since ADR 0073.

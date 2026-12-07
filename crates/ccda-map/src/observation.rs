@@ -6,10 +6,11 @@ use ccda_model::{Quantity, Statement, Value as Cv};
 use serde_json::{json, Map, Value};
 
 use crate::author::{apply_authors, AuthorFields};
+use crate::interval::{ends, is_after, period, point_value};
 use crate::nullflavor::data_absent_reason_concept;
 use crate::{
     data_absent_reason_extension, decimal, map_codeable_concept, map_datetime, map_identifier,
-    map_quantity, Context,
+    map_quantity, Context, Report,
 };
 
 pub(crate) const OBSERVATION_CATEGORY: &str =
@@ -64,36 +65,27 @@ fn range(low: &Option<Quantity>, high: &Option<Quantity>, ctx: &mut Context) -> 
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
-/// Add `effective[x]` from the statement's time: a point, or a period (a single instant when
-/// `low` equals `high`).
+/// Add `effective[x]` from the statement's time: a point (its `value`, else a lone `center`), or
+/// a period (a single instant when its ends are equal).
 pub(crate) fn insert_effective(r: &mut Map<String, Value>, s: &Statement, ctx: &mut Context) {
     let Some(t) = s.effective_time.as_ref() else {
         return;
     };
-    let low = t.low.as_ref().and_then(|p| p.value.as_deref());
-    let high = t.high.as_ref().and_then(|p| p.value.as_deref());
-    if let Some(v) = t.value.as_deref() {
+    if let Some(v) = point_value(t, ctx.report) {
         if let Some(d) = map_datetime(v, ctx.report) {
             r.insert("effectiveDateTime".into(), json!(d));
         }
         return;
     }
-    let low = low.and_then(|v| map_datetime(v, ctx.report));
-    let high = high.and_then(|v| map_datetime(v, ctx.report));
+    let (low, high) = ends(t, map_datetime, ctx.report);
     match (low, high) {
         (Some(l), Some(h)) if l == h => {
             r.insert("effectiveDateTime".into(), json!(l));
         }
-        (None, None) => {}
         (l, h) => {
-            let mut p = Map::new();
-            if let Some(l) = l {
-                p.insert("start".into(), json!(l));
+            if let Some(p) = period(l, h, ctx.report) {
+                r.insert("effectivePeriod".into(), p);
             }
-            if let Some(h) = h {
-                p.insert("end".into(), json!(h));
-            }
-            r.insert("effectivePeriod".into(), Value::Object(p));
         }
     }
 }
@@ -332,24 +324,32 @@ pub(crate) fn apply_performer(
 }
 
 /// Set `effectiveDateTime` or `effectivePeriod` on `r` from the span of the members' own times.
-/// Used when an organizer has no time of its own.
-pub(crate) fn insert_span(r: &mut Map<String, Value>, members: &[Value]) {
-    let mut times: Vec<&str> = members
-        .iter()
-        .filter_map(|m| {
-            m["effectiveDateTime"]
-                .as_str()
-                .or_else(|| m["effectivePeriod"]["start"].as_str())
-        })
-        .collect();
-    times.sort_unstable();
-    match (times.first(), times.last()) {
-        (Some(a), Some(b)) if a == b => {
+/// Used when an organizer has no time of its own. Times compare as instants where they have
+/// offsets (ADR 0079), and as text otherwise.
+pub(crate) fn insert_span(r: &mut Map<String, Value>, members: &[Value], report: &mut Report) {
+    let times = members.iter().filter_map(|m| {
+        m["effectiveDateTime"]
+            .as_str()
+            .or_else(|| m["effectivePeriod"]["start"].as_str())
+    });
+    let earlier = |a: &str, b: &str| is_after(b, a) || (!is_after(a, b) && a < b);
+    let span = times.fold(None, |span: Option<(&str, &str)>, t| {
+        Some(span.map_or((t, t), |(first, last)| {
+            (
+                if earlier(t, first) { t } else { first },
+                if earlier(last, t) { t } else { last },
+            )
+        }))
+    });
+    match span {
+        Some((a, b)) if a == b => {
             r.insert("effectiveDateTime".into(), json!(a));
         }
-        (Some(a), Some(b)) => {
-            r.insert("effectivePeriod".into(), json!({ "start": a, "end": b }));
+        Some((a, b)) => {
+            if let Some(p) = period(Some(a.to_owned()), Some(b.to_owned()), report) {
+                r.insert("effectivePeriod".into(), p);
+            }
         }
-        _ => {}
+        None => {}
     }
 }

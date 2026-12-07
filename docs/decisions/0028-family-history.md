@@ -14,3 +14,5 @@ Status: accepted. The IG has no family history page; this follows FHIR R4 `Famil
 - The relative's own id (`sdtc:id`) is used as the identifier only if the organizer has none; otherwise it is reported
   (`familyhistory.subject-id.not-mapped`) because the resource has nowhere to carry it.
 - No US Core profile is claimed (US Core has none for family history).
+
+Since ADR 0079 a condition's `effectiveTime` is its `onsetPeriod`, unless an onset age is given.

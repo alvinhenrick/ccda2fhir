@@ -18,3 +18,5 @@ mapped.
 
 ## Consequences
 - These items are removed from the list of gaps.
+
+Since ADR 0079 `Encounter.location.period` comes from the location participant's own `time`, when it has one.

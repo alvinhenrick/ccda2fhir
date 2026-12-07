@@ -6,7 +6,8 @@ use ccda_model::{
 use ccda_terminology::{official_display, Terminology};
 use serde_json::{json, Map, Value};
 
-use crate::{hl7_date_to_fhir_date, map_codeable_concept, map_identifier, Report};
+use crate::interval::{as_period, point_of};
+use crate::{hl7_date_to_fhir_date, map_codeable_concept, map_datetime, map_identifier, Report};
 
 const RACE_URL: &str = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-race";
 const ETHNICITY_URL: &str = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-ethnicity";
@@ -84,15 +85,23 @@ pub fn map_patient(
         } else {
             patient.names.clone()
         };
-    let names: Vec<Value> = names.iter().filter_map(human_name).collect();
+    let names: Vec<Value> = names.iter().filter_map(|n| human_name(n, report)).collect();
     if !names.is_empty() {
         resource.insert("name".into(), json!(names));
     }
-    let addresses: Vec<Value> = patient.addresses.iter().filter_map(address).collect();
+    let addresses: Vec<Value> = patient
+        .addresses
+        .iter()
+        .filter_map(|a| address(a, report))
+        .collect();
     if !addresses.is_empty() {
         resource.insert("address".into(), json!(addresses));
     }
-    let telecoms: Vec<Value> = patient.telecoms.iter().filter_map(telecom).collect();
+    let telecoms: Vec<Value> = patient
+        .telecoms
+        .iter()
+        .filter_map(|t| telecom(t, report))
+        .collect();
     if !telecoms.is_empty() {
         resource.insert("telecom".into(), json!(telecoms));
     }
@@ -180,14 +189,18 @@ pub fn map_patient(
             {
                 c.insert("relationship".into(), json!([rel]));
             }
-            if let Some(n) = g.names.iter().find_map(human_name) {
+            if let Some(n) = g.names.iter().find_map(|n| human_name(n, report)) {
                 c.insert("name".into(), n);
             }
-            let t: Vec<Value> = g.telecoms.iter().filter_map(telecom).collect();
+            let t: Vec<Value> = g
+                .telecoms
+                .iter()
+                .filter_map(|t| telecom(t, report))
+                .collect();
             if !t.is_empty() {
                 c.insert("telecom".into(), json!(t));
             }
-            if let Some(a) = g.addresses.iter().find_map(address) {
+            if let Some(a) = g.addresses.iter().find_map(|a| address(a, report)) {
                 c.insert("address".into(), a);
             }
             let has_detail =
@@ -242,7 +255,7 @@ pub fn map_patient(
     Value::Object(resource)
 }
 
-pub(crate) fn human_name(n: &PersonName) -> Option<Value> {
+pub(crate) fn human_name(n: &PersonName, report: &mut Report) -> Option<Value> {
     if n.family.is_none() && n.given.is_empty() {
         return None;
     }
@@ -268,21 +281,15 @@ pub(crate) fn human_name(n: &PersonName) -> Option<Value> {
             out.insert(key.into(), json!(parts));
         }
     }
-    if let Some(period) = period_of(n.valid_from.as_deref(), n.valid_to.as_deref()) {
+    // A period of dates, each as precise as the document gave it.
+    if let Some(period) = n
+        .valid_time
+        .as_ref()
+        .and_then(|t| as_period(t, |v, _| hl7_date_to_fhir_date(v), report))
+    {
         out.insert("period".into(), period);
     }
     Some(Value::Object(out))
-}
-
-/// A FHIR `Period` from raw HL7 dates (a date is as precise as the document gave it).
-fn period_of(low: Option<&str>, high: Option<&str>) -> Option<Value> {
-    let mut period = Map::new();
-    for (key, raw) in [("start", low), ("end", high)] {
-        if let Some(d) = raw.and_then(hl7_date_to_fhir_date) {
-            period.insert(key.into(), json!(d));
-        }
-    }
-    (!period.is_empty()).then_some(Value::Object(period))
 }
 
 /// A header `participant` (`associatedEntity`: next of kin, emergency contact, ...) as a
@@ -315,18 +322,29 @@ fn participant_contact(
         family: p.family.clone(),
         ..PersonName::default()
     };
-    if let Some(n) = human_name(&name) {
+    if let Some(n) = human_name(&name, report) {
         c.insert("name".into(), n);
     }
-    let t: Vec<Value> = p.telecoms.iter().filter_map(telecom).collect();
+    let t: Vec<Value> = p
+        .telecoms
+        .iter()
+        .filter_map(|t| telecom(t, report))
+        .collect();
     if !t.is_empty() {
         c.insert("telecom".into(), json!(t));
     }
-    if let Some(a) = p.addresses.iter().find_map(address) {
+    if let Some(a) = p.addresses.iter().find_map(|a| address(a, report)) {
         c.insert("address".into(), a);
     }
     let has_detail =
         c.contains_key("name") || c.contains_key("telecom") || c.contains_key("address");
+    if let Some(period) = p
+        .time
+        .as_ref()
+        .and_then(|t| as_period(t, map_datetime, report))
+    {
+        c.insert("period".into(), period);
+    }
     has_detail.then_some(Value::Object(c))
 }
 
@@ -346,7 +364,7 @@ pub fn link_managing_organization(
     }
 }
 
-pub(crate) fn address(a: &Address) -> Option<Value> {
+pub(crate) fn address(a: &Address, report: &mut Report) -> Option<Value> {
     let mut out = Map::new();
     match a.use_code.as_deref() {
         Some("H" | "HP") => {
@@ -376,13 +394,18 @@ pub(crate) fn address(a: &Address) -> Option<Value> {
             out.insert(key.into(), json!(v));
         }
     }
-    if let Some(period) = period_of(a.period_low.as_deref(), a.period_high.as_deref()) {
+    // A period of dates, as a name's is.
+    if let Some(period) = a
+        .useable_period
+        .as_ref()
+        .and_then(|t| as_period(t, |v, _| hl7_date_to_fhir_date(v), report))
+    {
         out.insert("period".into(), period);
     }
     (out.keys().any(|k| k != "use" && k != "period")).then_some(Value::Object(out))
 }
 
-pub(crate) fn telecom(t: &Telecom) -> Option<Value> {
+pub(crate) fn telecom(t: &Telecom, report: &mut Report) -> Option<Value> {
     // FHIR values may not start or end with whitespace.
     let raw = t.value.as_deref()?.trim();
     // A URI scheme is case-insensitive (RFC 3986), so `TEL:` is a phone too.
@@ -427,6 +450,14 @@ pub(crate) fn telecom(t: &Telecom) -> Option<Value> {
             out.insert("use".into(), json!("old"));
         }
         _ => {}
+    }
+    // A period of dates, as an address's is.
+    if let Some(period) = t
+        .useable_period
+        .as_ref()
+        .and_then(|p| as_period(p, |v, _| hl7_date_to_fhir_date(v), report))
+    {
+        out.insert("period".into(), period);
     }
     Some(Value::Object(out))
 }
@@ -560,11 +591,7 @@ fn deceased_observation(
             if s.kind != StatementKind::Observation || !s.has_template(DECEASED_OBSERVATION) {
                 continue;
             }
-            let raw = s.effective_time.as_ref().and_then(|t| {
-                t.value
-                    .as_deref()
-                    .or_else(|| t.low.as_ref().and_then(|l| l.value.as_deref()))
-            });
+            let raw = s.effective_time.as_ref().and_then(|t| point_of(t, report));
             return Some(match raw.and_then(|r| crate::map_datetime(r, report)) {
                 Some(d) => ("deceasedDateTime", json!(d)),
                 None => ("deceasedBoolean", json!(true)),
@@ -1022,6 +1049,58 @@ mod tests {
         assert_eq!(r["telecom"][1]["system"], "email");
         assert_eq!(r["telecom"][1]["value"], "a@example.com");
         assert_eq!(r["telecom"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn name_and_address_periods_take_a_width_and_keep_their_order() {
+        let (r, report) = parse_doc(
+            r#"<addr use="HP"><city>Town</city><useablePeriod><low value="20240105"/><high value="20240101"/></useablePeriod></addr>
+<patient>
+  <name><given>Ann</given><validTime><low value="20200101"/><width value="365" unit="d"/></validTime></name>
+</patient>"#,
+            "",
+        );
+        assert_eq!(
+            r["name"][0]["period"],
+            json!({ "start": "2020-01-01", "end": "2020-12-31" })
+        );
+        assert_eq!(r["address"][0]["period"], json!({ "start": "2024-01-05" }));
+        assert!(report.issues.iter().any(|i| i.code == "interval.reversed"));
+        // A point is both ends.
+        let (r, _) = parse_doc(
+            r#"<patient><name><given>Ann</given><validTime value="20200101"/></name></patient>"#,
+            "",
+        );
+        assert_eq!(
+            r["name"][0]["period"],
+            json!({ "start": "2020-01-01", "end": "2020-01-01" })
+        );
+    }
+
+    #[test]
+    fn a_telecom_useable_period_is_its_period() {
+        let (r, _) = parse_doc(
+            r#"<telecom use="HP" value="tel:+1-555-555-0100"><useablePeriod><low value="20200101"/><high value="20201231"/></useablePeriod></telecom>
+<patient><name><given>Ann</given></name></patient>"#,
+            "",
+        );
+        assert_eq!(
+            r["telecom"][0]["period"],
+            json!({ "start": "2020-01-01", "end": "2020-12-31" })
+        );
+    }
+
+    #[test]
+    fn a_header_participant_time_is_the_contact_period() {
+        let xml = r#"<ClinicalDocument xmlns="urn:hl7-org:v3">
+<recordTarget><patientRole><patient><name><given>Ann</given></name></patient></patientRole></recordTarget>
+<participant typeCode="IND"><time><low value="20200101"/></time><associatedEntity classCode="NOK"><associatedPerson><name><given>Bo</given><family>Example</family></name></associatedPerson></associatedEntity></participant>
+<component><structuredBody><component><section/></component></structuredBody></component>
+</ClinicalDocument>"#;
+        let doc = ccda_model::parse(xml.as_bytes()).unwrap();
+        let mut report = Report::default();
+        let r = map_patient(&doc, &BuiltinTerminology, &mut report);
+        assert_eq!(r["contact"][0]["period"], json!({ "start": "2020-01-01" }));
     }
 
     #[test]

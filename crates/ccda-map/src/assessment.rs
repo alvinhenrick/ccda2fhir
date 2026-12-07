@@ -238,7 +238,7 @@ fn map_organizer(org: &Statement, kind: Kind, ctx: &mut Context, out: &mut Vec<V
     r.insert("subject".into(), json!({ "reference": ctx.patient }));
     insert_effective(&mut r, org, ctx);
     if !r.contains_key("effectiveDateTime") && !r.contains_key("effectivePeriod") {
-        insert_span(&mut r, &members);
+        insert_span(&mut r, &members, ctx.report);
     }
     let refs: Vec<Value> = members
         .iter()
