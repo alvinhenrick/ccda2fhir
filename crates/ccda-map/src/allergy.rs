@@ -652,6 +652,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_named_beside_a_null_flavor_keeps_its_name() {
+        let (out, report) = run(&document(
+            ACTIVE,
+            &observation(
+                "",
+                "",
+                "416098002",
+                penicillin(),
+                &reaction(
+                    r#"<value xsi:type="CD" nullFlavor="UNK" displayName="Hives"/>"#,
+                    "",
+                ),
+            ),
+        ));
+        assert_eq!(
+            out[0]["reaction"][0]["manifestation"],
+            json!([{ "text": "Hives" }])
+        );
+        assert_eq!(codes(&report), ["coding.null-flavor.display-kept"]);
+    }
+
+    #[test]
     fn end_date_becomes_the_abatement_extension() {
         let (out, _) = run(&document(
             ACTIVE,
@@ -679,24 +701,44 @@ mod tests {
 
     #[test]
     fn an_allergen_with_only_a_display_name_keeps_it_as_text() {
-        let allergen = |attrs: &str| {
+        let allergen = |attrs: &str, name: &str| {
             format!(
                 r#"<participant typeCode="CSM"><participantRole classCode="MANU"><playingEntity classCode="MMAT">
-  <code {attrs} codeSystem="2.16.840.1.113883.6.96" displayName="Latex"/>
+  <code {attrs} codeSystem="2.16.840.1.113883.6.96" displayName="{name}"/>
 </playingEntity></participantRole></participant>"#
             )
         };
         let (out, report) = run(&document(
             ACTIVE,
-            &observation("", "", "414285001", &allergen(""), ""),
+            &observation("", "", "414285001", &allergen("", "Latex"), ""),
         ));
         assert_eq!(out[0]["code"], json!({ "text": "Latex" }));
         assert_eq!(codes(&report), ["coding.display.text-only"]);
 
-        // A nullFlavor that says there is no value keeps the data-absent-reason.
+        // A sender's UNK beside a name says it has no code for it.
         let (out, report) = run(&document(
             ACTIVE,
-            &observation("", "", "414285001", &allergen(r#"nullFlavor="UNK""#), ""),
+            &observation(
+                "",
+                "",
+                "414285001",
+                &allergen(r#"nullFlavor="UNK""#, "Latex"),
+                "",
+            ),
+        ));
+        assert_eq!(out[0]["code"], json!({ "text": "Latex" }));
+        assert_eq!(codes(&report), ["coding.null-flavor.display-kept"]);
+
+        // A placeholder keeps the data-absent-reason.
+        let (out, report) = run(&document(
+            ACTIVE,
+            &observation(
+                "",
+                "",
+                "414285001",
+                &allergen(r#"nullFlavor="UNK""#, "Unknown"),
+                "",
+            ),
         ));
         assert_eq!(
             out[0]["code"]["extension"][0]["valueCode"],
