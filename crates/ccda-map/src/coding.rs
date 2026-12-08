@@ -1,11 +1,15 @@
 //! C-CDA coded values (`CD`/`CE`) to FHIR `CodeableConcept`, following the IG's "CDA Coding to
 //! FHIR CodeableConcept" table.
 
+use std::borrow::Cow;
+
 use ccda_model::Code;
-use ccda_terminology::{SystemSource, Terminology};
+use ccda_terminology::{icd_10_cm_code, SystemSource, Terminology};
 use serde_json::{json, Map, Value};
 
 use crate::Report;
+
+const ICD_10_CM: &str = "http://hl7.org/fhir/sid/icd-10-cm";
 
 /// One `Coding` for a code, or `None` if it has no code value. The second value is the document's
 /// own display when it was replaced by the official one.
@@ -15,15 +19,16 @@ fn coding(
     report: &mut Report,
 ) -> Option<(Value, Option<String>)> {
     // A code with stray whitespace around it is not a valid code (LOINC rejects '46008-9 ').
-    let value = code.code.as_deref()?.trim();
-    if value.is_empty() {
+    let written = code.code.as_deref()?.trim();
+    if written.is_empty() {
         return None;
     }
+    let mut value = Cow::Borrowed(written);
     let mut coding = Map::new();
     match terminology.system_for_code(
         code.code_system.as_deref(),
         code.code_system_name.as_deref(),
-        value,
+        written,
     ) {
         Some((system, source)) => {
             match source {
@@ -40,10 +45,16 @@ fn coding(
                     "coding.system.from-name",
                     "a code system was named instead of given as an OID; the coding system was taken from the name",
                 ),
-                SystemSource::AmbiguousName => report.warn(
-                    "coding.system.from-ambiguous-name",
-                    "a code system name can mean more than one code system; the one US documents mean by it was assumed from the code's form",
-                ),
+                SystemSource::AmbiguousName => {
+                    report.warn(
+                        "coding.system.from-ambiguous-name",
+                        "a code system name can mean more than one code system; the one US documents mean by it was assumed from the code's form",
+                    );
+                    // Under a bare ICD-10 name, the code may leave out the period FHIR writes.
+                    if system == ICD_10_CM {
+                        value = icd_10_cm_code(written).unwrap_or(value);
+                    }
+                }
             }
             coding.insert("system".into(), json!(system));
         }
@@ -68,7 +79,7 @@ fn coding(
         let official = coding
             .get("system")
             .and_then(Value::as_str)
-            .and_then(|system| terminology.official_display(system, value));
+            .and_then(|system| terminology.official_display(system, &value));
         match official.as_deref() {
             Some(o) if o != display => {
                 report.info(
@@ -323,7 +334,6 @@ mod tests {
     #[test]
     fn a_system_given_as_a_uri_or_a_name_is_recovered_and_reported() {
         use crate::Severity::{Info, Warning};
-        const ICD_10_CM: &str = "http://hl7.org/fhir/sid/icd-10-cm";
         const NAME: &str = "coding.system.from-name";
         const AMBIGUOUS: &str = "coding.system.from-ambiguous-name";
         const URI: &str = "coding.system.from-uri";
@@ -349,6 +359,39 @@ mod tests {
                 assert!(!r.issues[0].message.contains(written), "{case}");
             }
         }
+    }
+
+    #[test]
+    fn a_code_without_its_period_under_a_bare_icd_10_name_is_written_with_it() {
+        for (system, name) in [
+            (Some("ICD10"), None),
+            (None, Some("ICD-10")),
+            // codeSystem's bare name is read before codeSystemName.
+            (Some("ICD10"), Some("ICD-10-CM")),
+        ] {
+            let case = format!("{system:?} {name:?}");
+            let (v, r) = map(&named(system, name, "E119"));
+            assert_eq!(
+                v.unwrap(),
+                json!({ "coding": [{ "system": ICD_10_CM, "code": "E11.9" }] }),
+                "{case}"
+            );
+            assert_eq!(r.issues.len(), 1, "{case}");
+            assert_eq!(r.issues[0].code, "coding.system.from-ambiguous-name");
+            assert_eq!(r.issues[0].severity, crate::Severity::Warning);
+        }
+        // The official display is the one for the code with its period.
+        let mut c = named(Some("ICD10"), None, "E039");
+        c.display_name = Some("Hypothyroidism".into());
+        let v = map(&c).0.unwrap();
+        assert_eq!(v["coding"][0]["code"], "E03.9");
+        assert_eq!(v["coding"][0]["display"], "Hypothyroidism, unspecified");
+        // An ICD-9-CM E code under a bare ICD-9 name is left as written.
+        let (v, _) = map(&named(None, Some("ICD-9"), "E880"));
+        assert_eq!(
+            v.unwrap()["coding"][0],
+            json!({ "system": "http://hl7.org/fhir/sid/icd-9-cm", "code": "E880" })
+        );
     }
 
     #[test]

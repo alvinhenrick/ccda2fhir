@@ -58,3 +58,7 @@ system rejected the resource.
 - HL7 v3 vocabulary names (`ActCode`, `RoleCode`) are not read. Some of them do not stand for one system: `Route of
   Administration` is used both for the v3 code system and for FDA's route terms in NCI Thesaurus.
 - Mappers that pick a coding by its OID, such as vital signs by LOINC, still compare `codeSystem` only.
+
+## Update
+
+A code without its period under a bare `ICD-10` name is read as ICD-10-CM and written with the period (ADR 0081).
