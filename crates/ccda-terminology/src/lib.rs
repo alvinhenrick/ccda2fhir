@@ -91,7 +91,8 @@ pub enum SystemSource {
     /// A name that can mean more than one code system, read as the one US documents mean by it
     /// because the code has that system's form: `ICD-10` or `ICD-9` alone with a code of the US
     /// clinical modification's form, though WHO's ICD-10 and ICD-9 have codes of the same form.
-    /// Under `ICD-10`, the code may leave out its period; [`icd_10_cm_code`] writes it with one.
+    /// Under `ICD-10`, the code may be in lower case or leave out its period, as
+    /// [`icd_10_cm_code`] allows.
     AmbiguousName,
 }
 
@@ -398,19 +399,23 @@ fn oid_for_name(name: &str, code: &str) -> Option<(&'static str, SystemSource)> 
     Some((oid, SystemSource::Name))
 }
 
-/// `code` as FHIR writes it in ICD-10-CM, if it has ICD-10-CM's form as written or once a period
-/// follows its third character, where ICD-10-CM puts it: `E119` is `E11.9`. Some documents leave
-/// the period out. A code with ICD-9-CM's form once the period is in is not ICD-10-CM's (`V700`
-/// is `V70.0`), but one with that form only without the period is (`E119`).
+/// `code` as FHIR writes it in ICD-10-CM, if in upper case it has ICD-10-CM's form as written or
+/// once a period follows its third character, where ICD-10-CM puts it: `e119` is `E11.9`. Some
+/// documents write lower case or leave the period out. A code with ICD-9-CM's form once the period
+/// is in is not ICD-10-CM's (`V700` is `V70.0`), but one with that form only without it is
+/// (`E119`). The code is borrowed when it is already written as FHIR writes it.
 #[must_use]
 pub fn icd_10_cm_code(code: &str) -> Option<Cow<'_, str>> {
     if has_icd_10_cm_form(code) {
-        Some(Cow::Borrowed(code))
-    } else {
-        let (category, rest) = code.split_at_checked(3)?;
-        let with_period = format!("{category}.{rest}");
-        has_icd_10_cm_form(&with_period).then_some(Cow::Owned(with_period))
+        return Some(Cow::Borrowed(code));
     }
+    let upper = code.to_ascii_uppercase();
+    if has_icd_10_cm_form(&upper) {
+        return Some(Cow::Owned(upper));
+    }
+    let (category, rest) = upper.split_at_checked(3)?;
+    let with_period = format!("{category}.{rest}");
+    has_icd_10_cm_form(&with_period).then_some(Cow::Owned(with_period))
 }
 
 /// True if `code` has ICD-10-CM's form: a letter, a digit, a letter or digit, then optionally a
@@ -1011,19 +1016,42 @@ mod tests {
     }
 
     #[test]
-    fn an_icd_10_cm_code_is_written_with_its_period() {
+    fn an_icd_10_cm_code_is_written_in_upper_case_with_its_period() {
+        for code in ["I10", "E11.9", "T23.179A"] {
+            assert!(
+                matches!(icd_10_cm_code(code), Some(Cow::Borrowed(c)) if c == code),
+                "{code}"
+            );
+        }
         for (code, written) in [
-            ("I10", "I10"),
-            ("E11.9", "E11.9"),
             ("E119", "E11.9"),
             ("E880", "E88.0"),
             ("J45909", "J45.909"),
             ("T23179A", "T23.179A"),
+            ("e11.9", "E11.9"),
+            ("e119", "E11.9"),
+            ("i10", "I10"),
+            ("T23.179a", "T23.179A"),
+            ("c4a0", "C4A.0"),
         ] {
-            assert_eq!(icd_10_cm_code(code).as_deref(), Some(written), "{code}");
+            assert!(
+                matches!(icd_10_cm_code(code), Some(Cow::Owned(c)) if c == written),
+                "{code}"
+            );
         }
         for code in [
-            "V700", "V70.0", "25000", "E1", "E11.", "E1.19", "E11649XY", "e119",
+            "V700",
+            "V70.0",
+            "v70.0",
+            "v700",
+            "25000",
+            "0dtj4zz",
+            "E1",
+            "E11.",
+            "E1.19",
+            "E11649XY",
+            "t23.179ab",
+            "a17.0†",
         ] {
             assert_eq!(icd_10_cm_code(code), None, "{code}");
         }
@@ -1033,7 +1061,7 @@ mod tests {
     fn icd_10_alone_is_icd_10_cm_only_for_a_code_of_its_form() {
         for code in [
             "I10", "E11.9", "C4A.0", "J45.909", "T23.179A", "U07.1", "E119", "E039", "C4A0",
-            "J45909", "T23179A", "V0001XA",
+            "J45909", "T23179A", "V0001XA", "e11.9", "e119", "T23.179a",
         ] {
             assert_eq!(
                 system(None, Some("ICD-10"), code),
@@ -1042,17 +1070,18 @@ mod tests {
             );
         }
         // ICD-9 codes (a V code like V70.0 too, with or without its period), ICD-10-PCS codes,
-        // lower case, too short or too long, and WHO's dagger and asterisk marks.
+        // too short or too long, and WHO's dagger and asterisk marks, in either case.
         for code in [
             "250.00",
             "25000",
             "E880.9",
             "V70.0",
+            "v70.0",
             "V700",
             "V5861",
             "45.23",
             "0DTJ4ZZ",
-            "e11.9",
+            "0dtj4zz",
             "E1",
             "E11.",
             "T23.179AB",

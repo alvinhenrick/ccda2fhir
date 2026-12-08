@@ -45,15 +45,22 @@ fn coding(
                     "coding.system.from-name",
                     "a code system was named instead of given as an OID; the coding system was taken from the name",
                 ),
-                SystemSource::AmbiguousName => {
-                    report.warn(
-                        "coding.system.from-ambiguous-name",
-                        "a code system name can mean more than one code system; the one US documents mean by it was assumed from the code's form",
-                    );
-                    // Under a bare ICD-10 name, the code may leave out the period FHIR writes.
-                    if system == ICD_10_CM {
-                        value = icd_10_cm_code(written).unwrap_or(value);
+                SystemSource::AmbiguousName => report.warn(
+                    "coding.system.from-ambiguous-name",
+                    "a code system name can mean more than one code system; the one US documents mean by it was assumed from the code's form",
+                ),
+            }
+            // FHIR writes an ICD-10-CM code in upper case with its period. Under a bare ICD-10
+            // name, the warning already says the code's form was read.
+            if system == ICD_10_CM {
+                if let Some(Cow::Owned(normalized)) = icd_10_cm_code(written) {
+                    if source != SystemSource::AmbiguousName {
+                        report.info(
+                            "coding.code.normalized",
+                            "an ICD-10-CM code was not written as FHIR writes it; it was written in upper case with its period",
+                        );
                     }
+                    value = Cow::Owned(normalized);
                 }
             }
             coding.insert("system".into(), json!(system));
@@ -362,25 +369,28 @@ mod tests {
     }
 
     #[test]
-    fn a_code_without_its_period_under_a_bare_icd_10_name_is_written_with_it() {
+    fn a_code_read_under_a_bare_icd_10_name_is_written_as_fhir_writes_it() {
         for (system, name) in [
             (Some("ICD10"), None),
             (None, Some("ICD-10")),
             // codeSystem's bare name is read before codeSystemName.
             (Some("ICD10"), Some("ICD-10-CM")),
         ] {
-            let case = format!("{system:?} {name:?}");
-            let (v, r) = map(&named(system, name, "E119"));
-            assert_eq!(
-                v.unwrap(),
-                json!({ "coding": [{ "system": ICD_10_CM, "code": "E11.9" }] }),
-                "{case}"
-            );
-            assert_eq!(r.issues.len(), 1, "{case}");
-            assert_eq!(r.issues[0].code, "coding.system.from-ambiguous-name");
-            assert_eq!(r.issues[0].severity, crate::Severity::Warning);
+            for value in ["E119", "e119", "e11.9"] {
+                let case = format!("{system:?} {name:?} {value}");
+                let (v, r) = map(&named(system, name, value));
+                assert_eq!(
+                    v.unwrap(),
+                    json!({ "coding": [{ "system": ICD_10_CM, "code": "E11.9" }] }),
+                    "{case}"
+                );
+                // The warning is the only report.
+                assert_eq!(r.issues.len(), 1, "{case}");
+                assert_eq!(r.issues[0].code, "coding.system.from-ambiguous-name");
+                assert_eq!(r.issues[0].severity, crate::Severity::Warning);
+            }
         }
-        // The official display is the one for the code with its period.
+        // The official display is the one for the code as FHIR writes it.
         let mut c = named(Some("ICD10"), None, "E039");
         c.display_name = Some("Hypothyroidism".into());
         let v = map(&c).0.unwrap();
@@ -392,6 +402,61 @@ mod tests {
             v.unwrap()["coding"][0],
             json!({ "system": "http://hl7.org/fhir/sid/icd-9-cm", "code": "E880" })
         );
+    }
+
+    #[test]
+    fn an_icd_10_cm_code_found_any_other_way_is_written_as_fhir_writes_it_and_reported() {
+        use crate::Severity::Info;
+        const NORMALIZED: &str = "coding.code.normalized";
+        for (system, found) in [
+            ("2.16.840.1.113883.6.90", None),
+            (
+                "urn:oid:2.16.840.1.113883.6.90",
+                Some("coding.system.from-urn-oid"),
+            ),
+            (ICD_10_CM, Some("coding.system.from-uri")),
+            ("ICD10CM", Some("coding.system.from-name")),
+        ] {
+            for value in ["E119", "e119", "e11.9"] {
+                let case = format!("{system} {value}");
+                let (v, r) = map(&named(Some(system), None, value));
+                assert_eq!(
+                    v.unwrap(),
+                    json!({ "coding": [{ "system": ICD_10_CM, "code": "E11.9" }] }),
+                    "{case}"
+                );
+                let issues: Vec<_> = r.issues.iter().map(|i| (i.code, i.severity)).collect();
+                let expected: Vec<_> = found.into_iter().chain([NORMALIZED]).collect();
+                assert_eq!(
+                    issues,
+                    expected.into_iter().map(|c| (c, Info)).collect::<Vec<_>>(),
+                    "{case}"
+                );
+                assert!(
+                    !r.issues.iter().any(|i| i.message.contains(value)),
+                    "{case}"
+                );
+            }
+        }
+        let oid = |value: &str| code(value, "2.16.840.1.113883.6.90");
+        // A code already written as FHIR writes it is not reported.
+        let (v, r) = map(&oid("E11.9"));
+        assert_eq!(v.unwrap()["coding"][0]["code"], "E11.9");
+        assert!(r.issues.is_empty());
+        // A code without ICD-10-CM's form is kept as written.
+        let (v, r) = map(&oid("V700"));
+        assert_eq!(v.unwrap()["coding"][0]["code"], "V700");
+        assert!(r.issues.is_empty());
+        // The official display is the one for the code as FHIR writes it.
+        let mut c = oid("e039");
+        c.display_name = Some("Hypothyroidism".into());
+        let (v, r) = map(&c);
+        let v = v.unwrap();
+        assert_eq!(v["coding"][0]["code"], "E03.9");
+        assert_eq!(v["coding"][0]["display"], "Hypothyroidism, unspecified");
+        assert_eq!(v["text"], "Hypothyroidism");
+        let codes: Vec<_> = r.issues.iter().map(|i| i.code).collect();
+        assert_eq!(codes, [NORMALIZED, "coding.display.replaced"]);
     }
 
     #[test]

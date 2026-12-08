@@ -61,4 +61,5 @@ system rejected the resource.
 
 ## Update
 
-A code without its period under a bare `ICD-10` name is read as ICD-10-CM and written with the period (ADR 0081).
+An ICD-10-CM code is written in upper case with its period, however its system was found, and a bare `ICD-10` name
+reads a code written without the period or in lower case (ADR 0081).
