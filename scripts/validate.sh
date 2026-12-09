@@ -6,6 +6,7 @@
 #
 # Usage: scripts/validate.sh [fixture-name ...]    (default: every fixture)
 # Set FIXTURE_DIR to validate the .xml files of another folder (names without spaces).
+# VALIDATOR_START_ATTEMPTS (default 3) is how often to start the validator if it exits at startup.
 # Needs: Java 17+, curl, python3, network access to github.com, packages.fhir.org and tx.fhir.org.
 set -euo pipefail
 
@@ -41,16 +42,38 @@ done
 # every bundle to it. PARALLEL requests run at the same time.
 PORT="${VALIDATOR_PORT:-8090}"
 PARALLEL="${PARALLEL:-4}"
-java -jar "$JAR" -server "$PORT" -version "$FHIR_VERSION" -ig "$US_CORE_PACKAGE" \
-  >"$OUT/server.log" 2>&1 &
-SERVER_PID=$!
+ATTEMPTS="${VALIDATOR_START_ATTEMPTS:-3}"
+SERVER_PID=""
 trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
 
+# Start the validator and wait for its port. Returns 1 if it exited first, 2 if it was still not
+# listening after six minutes. The validator asks tx.fhir.org for its capabilities as it starts
+# and exits when it cannot reach it, so a network blip on the runner ends it before it listens.
+start_validator() {
+  java -jar "$JAR" -server "$PORT" -version "$FHIR_VERSION" -ig "$US_CORE_PACKAGE" \
+    >"$OUT/server.log" 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 1 180); do
+    if curl -s -o /dev/null -m 3 "http://localhost:$PORT/"; then return 0; fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then return 1; fi
+    sleep 2
+  done
+  return 2
+}
+
+# Try again only when it exited, which is what a network failure does. A validator that is up but
+# slow is not retried, and nor is one that exits on the last attempt.
 echo "waiting for the validator service on port $PORT"
-for _ in $(seq 1 180); do
-  if curl -s -o /dev/null -m 3 "http://localhost:$PORT/"; then break; fi
-  if ! kill -0 "$SERVER_PID" 2>/dev/null; then echo "validator exited"; tail -30 "$OUT/server.log"; exit 1; fi
-  sleep 2
+for attempt in $(seq 1 "$ATTEMPTS"); do
+  rc=0
+  start_validator || rc=$?
+  [ "$rc" -eq 0 ] && break
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+  echo "validator did not start (attempt $attempt of $ATTEMPTS)"
+  tail -30 "$OUT/server.log"
+  if [ "$rc" -ne 1 ] || [ "$attempt" -eq "$ATTEMPTS" ]; then exit 1; fi
+  sleep $((attempt * 10))
 done
 
 validate_one() {
