@@ -6,6 +6,9 @@
 # `vX.Y.Z` tag and GitHub release.
 
 [workspace]
+# While the version is 0.x, a `feat` bumps the minor, as CONTRIBUTING and docs/releasing.md say. By
+# default release-plz bumps the patch for it and only a breaking change bumps the minor.
+features_always_increment_minor = true
 # One changelog and one tag/release for the whole workspace, owned by the `ccda2fhir` package.
 changelog_update = false
 git_tag_enable = false
@@ -15,6 +18,9 @@ git_release_enable = false
 name = "ccda2fhir"
 changelog_update = true
 changelog_path = "./CHANGELOG.md"
+# The conversion code lives in the other crates, so a commit that changes only one of them never
+# touches this package's directory and would be left out of the changelog and the release notes.
+changelog_include = ["ccda-model", "ccda-terminology", "fhir-out", "ccda-map"]
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
 git_release_enable = true

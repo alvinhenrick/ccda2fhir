@@ -30,4 +30,7 @@ be yanked, never deleted or reused), so that merge is the one that matters.
 - Pull requests opened by the workflow with the default token do not start other workflows, so CI does not run on
   the release pull request itself. Its content is only version numbers and the changelog; `main` was already
   green. A personal access token or GitHub App token would lift that, if you want CI there.
+- The changelog and the release notes list the commits that touch `ccda2fhir` and, through `changelog_include` in
+  `release-plz.toml`, the commits that touch `ccda-model`, `ccda-terminology`, `fhir-out` and `ccda-map`. A crate
+  added to the workspace later needs adding there too, or its fixes are left out of the notes.
 - The first run published 0.1.0, because it was not on crates.io yet.
