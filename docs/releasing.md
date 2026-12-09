@@ -27,9 +27,17 @@ be yanked, never deleted or reused), so that merge is the one that matters.
 ## Notes
 
 - `ccda2fhir-wasm` is not released; it is built for the documentation site.
-- Pull requests opened by the workflow with the default token do not start other workflows, so CI does not run on
-  the release pull request itself. Its content is only version numbers and the changelog; `main` was already
-  green. A personal access token or GitHub App token would lift that, if you want CI there.
+- A pull request opened with the default token starts no usable CI: GitHub does not let that token trigger
+  `pull_request` workflows, and the runs that do appear on the release branch wait for approval or fail without a
+  job. The token may start `workflow_dispatch` runs, though, and a run on the branch reports its checks on the
+  branch's head commit. So after it opens or updates the release pull request, the workflow runs
+  `scripts/dispatch-ci.sh` for its branch, which starts `ci.yml`, `docker.yml`, `pages.yml` and `validate.yml`
+  (not the fuzz run: a release changes only versions and the changelog). The leftover `pull_request` runs
+  stay as they are and have no checks. If the step fails, the job is red and the release pull request has no CI.
+  To start it again, run **Release-plz** by hand from the Actions tab with the `ci_branch` input set to the
+  release branch, or `gh workflow run release-plz.yml -f ci_branch=<branch>`. Before you merge a release pull
+  request, check that its checks are green. A new workflow that should run on it needs a `workflow_dispatch`
+  trigger and a line in `scripts/dispatch-ci.sh`.
 - The changelog and the release notes list the commits that touch `ccda2fhir` and, through `changelog_include` in
   `release-plz.toml`, the commits that touch `ccda-model`, `ccda-terminology`, `fhir-out` and `ccda-map`. A crate
   added to the workspace later needs adding there too, or its fixes are left out of the notes.

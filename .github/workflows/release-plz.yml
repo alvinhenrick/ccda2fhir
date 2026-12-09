@@ -5,19 +5,29 @@ name: Release-plz
 #               GitHub release. In practice that happens when a release pull request is merged.
 #   release-pr  opens or updates the release pull request (version bump and changelog).
 #
+#   ci          starts CI on a branch by hand, for a release pull request that has none.
+#
 # One-time setup: the CARGO_REGISTRY_TOKEN secret, and Settings > Actions > General > Workflow
 # permissions > "Allow GitHub Actions to create and approve pull requests".
+#
+# A pull request opened with the default token gets no usable CI, so after opening or updating the
+# release pull request, release-pr starts the CI workflows on its branch (scripts/dispatch-ci.sh).
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      ci_branch:
+        description: "Only start CI on this branch (a release pull request's), and do nothing else"
+        required: false
+        default: ""
 
 jobs:
   release:
     name: release
     runs-on: ubuntu-latest
-    if: ${{ github.repository_owner == 'alvinhenrick' }}
+    if: ${{ github.repository_owner == 'alvinhenrick' && inputs.ci_branch == '' }}
     permissions:
       contents: write
       pull-requests: read
@@ -49,10 +59,11 @@ jobs:
   release-pr:
     name: release pull request
     runs-on: ubuntu-latest
-    if: ${{ github.repository_owner == 'alvinhenrick' }}
+    if: ${{ github.repository_owner == 'alvinhenrick' && inputs.ci_branch == '' }}
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     concurrency:
       group: release-plz-${{ github.ref }}
       cancel-in-progress: false
@@ -63,8 +74,40 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: release-plz/action@v0.5
+        id: release-plz
         with:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      # `pr` is the pull request release-plz opened or updated, as JSON, and empty when there is none.
+      - name: Start CI on the release branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_PR: ${{ steps.release-plz.outputs.pr }}
+        run: |
+          branch="$(jq -r '.head_branch // empty' <<<"${RELEASE_PR:-null}")"
+          if [ -z "$branch" ]; then
+            echo "no release pull request was opened or updated, so there is no branch to start CI on"
+            exit 0
+          fi
+          scripts/dispatch-ci.sh "$branch"
+
+  ci:
+    name: start CI on a branch
+    runs-on: ubuntu-latest
+    if: ${{ github.repository_owner == 'alvinhenrick' && inputs.ci_branch != '' }}
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.ci_branch }}
+        run: scripts/dispatch-ci.sh "$BRANCH"
