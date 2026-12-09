@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.2](https://github.com/alvinhenrick/ccda2fhir/compare/v0.3.1...v0.3.2) - 2026-12-09
+
+### Fixed
+
+- *(coding)* keep a display name under any nullFlavor unless it only says the value is missing ([#111](https://github.com/alvinhenrick/ccda2fhir/pull/111))
+- *(coding)* write every ICD-10-CM code in upper case with its period ([#109](https://github.com/alvinhenrick/ccda2fhir/pull/109))
+- *(coding)* read an ICD-10-CM code written without its period under a bare ICD-10 name ([#109](https://github.com/alvinhenrick/ccda2fhir/pull/109))
+
+## [0.3.1](https://github.com/alvinhenrick/ccda2fhir/compare/v0.3.0...v0.3.1) - 2026-12-07
+
+### Fixed
+
+- *(medication)* keep a product's manufacturedMaterial name as the drug's or vaccine's text ([#105](https://github.com/alvinhenrick/ccda2fhir/pull/105))
+
 ## [0.3.0](https://github.com/alvinhenrick/ccda2fhir/compare/v0.2.1...v0.3.0) - 2026-12-07
 
 ### Fixed
