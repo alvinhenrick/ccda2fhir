@@ -289,6 +289,32 @@ mod tests {
     }
 
     #[test]
+    fn unii_and_dicom_codes_are_written_under_their_fhir_systems() {
+        for (value, oid, system) in [
+            (
+                "291P45F896",
+                "2.16.840.1.113883.4.9",
+                "http://fdasis.nlm.nih.gov",
+            ),
+            (
+                "121109",
+                "1.2.840.10008.2.16.4",
+                "http://dicom.nema.org/resources/ontology/DCM",
+            ),
+        ] {
+            let mut c = code(value, oid);
+            c.display_name = Some("As written".into());
+            let (v, r) = map(&c);
+            assert_eq!(
+                v.unwrap()["coding"][0],
+                json!({ "system": system, "code": value, "display": "As written" }),
+                "{oid}"
+            );
+            assert!(r.issues.is_empty(), "{oid}");
+        }
+    }
+
+    #[test]
     fn nucc_grouping_code_is_kept_as_text_and_codes_are_trimmed() {
         let mut g = code("200000000X", "2.16.840.1.113883.6.101");
         g.display_name = Some("Allopathic & Osteopathic Physicians".into());

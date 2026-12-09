@@ -293,6 +293,13 @@ const BUILTIN: &[(&str, &str)] = &[
         "http://hl7.org/fhir/sid/icd-9-cm",
     ),
     ("2.16.840.1.113883.6.69", "http://hl7.org/fhir/sid/ndc"),
+    // UNII and DICOM's controlled terminology, as FHIR's code system registry gives them
+    // (https://hl7.org/fhir/R4/terminologies-systems.html).
+    ("2.16.840.1.113883.4.9", "http://fdasis.nlm.nih.gov"),
+    (
+        "1.2.840.10008.2.16.4",
+        "http://dicom.nema.org/resources/ontology/DCM",
+    ),
     (
         "2.16.840.1.113883.5.8",
         "http://terminology.hl7.org/CodeSystem/v3-ActReason",
@@ -840,6 +847,20 @@ mod tests {
         }
         // HL7 retired 6.2 for ICD-9-CM, under another URI.
         assert_eq!(BuiltinTerminology.oid_to_uri("2.16.840.1.113883.6.2"), None);
+    }
+
+    #[test]
+    fn unii_and_dicom_oids_map_to_their_fhir_systems() {
+        for (oid, uri) in [
+            ("2.16.840.1.113883.4.9", "http://fdasis.nlm.nih.gov"),
+            (
+                "1.2.840.10008.2.16.4",
+                "http://dicom.nema.org/resources/ontology/DCM",
+            ),
+        ] {
+            assert_eq!(BuiltinTerminology.oid_to_uri(oid), Some(uri), "{oid}");
+            assert!(!BuiltinTerminology.is_identifier_system(oid), "{oid}");
+        }
     }
 
     #[test]
