@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3](https://github.com/alvinhenrick/ccda2fhir/compare/v0.3.2...v0.3.3) - 2026-12-09
+
+### Fixed
+
+- *(coding)* write UNII and DICOM codes under their FHIR system URIs ([#118](https://github.com/alvinhenrick/ccda2fhir/pull/118))
+
 ## [0.3.2](https://github.com/alvinhenrick/ccda2fhir/compare/v0.3.1...v0.3.2) - 2026-12-09
 
 ### Fixed
