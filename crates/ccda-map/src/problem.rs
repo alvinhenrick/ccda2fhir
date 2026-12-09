@@ -823,6 +823,24 @@ mod tests {
     }
 
     #[test]
+    fn a_problem_coded_without_the_period_under_a_bare_icd_10_name_keeps_the_system() {
+        let value = r#"<value xsi:type="CD" code="E119" codeSystem="ICD10"/>"#;
+        let (c, r) = run(&document(
+            "11450-4",
+            r#"<statusCode code="active"/>"#,
+            &observation("", "", value, ""),
+        ));
+        assert_eq!(
+            c[0]["code"],
+            json!({ "coding": [{
+                "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                "code": "E11.9"
+            }] })
+        );
+        assert_eq!(codes(&r), ["coding.system.from-ambiguous-name"]);
+    }
+
+    #[test]
     fn concern_without_observation_makes_no_condition() {
         let (conditions, report) = run(&document("11450-4", "", ""));
         assert!(conditions.is_empty());
