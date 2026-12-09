@@ -121,35 +121,88 @@ fn is_nucc_grouping(code: &Code, terminology: &dyn Terminology) -> bool {
             .is_some_and(|(system, _)| system == "http://nucc.org/provider-taxonomy")
 }
 
-/// The display name that stands in for text when nothing in a coded value has a code: the
-/// value's own, else the first translation's. It counts only when the value, and the translation
-/// it is on, have no `nullFlavor` or one that says the value exists but is not in the code
-/// system (INV, OTH, UNC). The other flavors say there is no value to name.
+/// Display names that name no value, lower-cased: the v3 NullFlavor codes and displays of the
+/// flavors that say there is no value, or none that can be named, and common forms of them. NA and
+/// NI are left out, since they're also sodium and nickel, and so are the flavors of a quantity,
+/// since TRC's display, "trace", is also a result.
+const PLACEHOLDERS: &[&str] = &[
+    "asked but unknown",
+    "asku",
+    "inv",
+    "invalid",
+    "masked",
+    "msk",
+    "n/a",
+    "nask",
+    "nav",
+    "navu",
+    "no information",
+    "noinformation",
+    "none",
+    "not applicable",
+    "not asked",
+    "not available",
+    "oth",
+    "other",
+    "temporarily unavailable",
+    "un-encoded",
+    "unc",
+    "unencoded",
+    "unk",
+    "unknown",
+];
+
+/// Whether a display name only says the value is missing: it has no letter or digit, or it is a
+/// placeholder, ignoring case, spacing and the punctuation around it.
+fn is_placeholder(display: &str) -> bool {
+    let name = display
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    name.is_empty() || PLACEHOLDERS.contains(&name.as_str())
+}
+
+/// The display name that stands in for text when nothing in a coded value has a code: the first
+/// of the value's own and its translations' that isn't a placeholder, whatever its `nullFlavor`.
+/// Senders write UNK or NI beside a name to say they have no code for it, so the flavor decides
+/// only the report. A name under a flavor that says there is no value (the value's own, or its
+/// translation's) is reported apart from one under no flavor or INV, OTH or UNC, which say the
+/// value exists but is not in the code system.
 fn uncoded_display<'a>(code: &'a Code, report: &mut Report) -> Option<&'a str> {
-    let names_a_value =
-        |c: &Code| matches!(c.null_flavor.as_deref(), None | Some("INV" | "OTH" | "UNC"));
+    let no_value =
+        |c: &Code| !matches!(c.null_flavor.as_deref(), None | Some("INV" | "OTH" | "UNC"));
     let displays: Vec<(&str, bool)> = std::iter::once(code)
         .chain(code.translations.iter())
         .filter_map(|c| {
             let display = c.display_name.as_deref()?.trim();
-            (!display.is_empty()).then_some((display, names_a_value(code) && names_a_value(c)))
+            (!display.is_empty()).then_some((display, no_value(code) || no_value(c)))
         })
         .collect();
-    let display = displays
+    let named = displays
         .iter()
-        .find_map(|&(display, usable)| usable.then_some(display));
-    match display {
-        Some(_) => report.info(
+        .find(|(display, _)| !is_placeholder(display));
+    match named {
+        Some((_, false)) => report.info(
             "coding.display.text-only",
             "a coded value has a display name but no code; the display name was kept as text and the code system left out",
         ),
-        None if !displays.is_empty() => report.info(
+        Some((_, true)) => report.info(
+            "coding.null-flavor.display-kept",
+            "a coded value has a display name but no code, and a nullFlavor that says it has no value; the display name names a value, so it was kept as text and the code system left out",
+        ),
+        None if displays.iter().any(|&(_, no_value)| no_value) => report.info(
             "coding.null-flavor.display-dropped",
-            "a coded value has a display name but no code, and a nullFlavor that says it has no value; the display name was left out",
+            "a coded value has a display name but no code, and a nullFlavor that says it has no value; the display name only says the value is missing and was left out",
+        ),
+        None if !displays.is_empty() => report.info(
+            "coding.display.placeholder-dropped",
+            "a coded value has a display name but no code, and the display name only says the value is missing; it was left out",
         ),
         None => {}
     }
-    display
+    named.map(|&(display, _)| display)
 }
 
 /// Map a coded value (and its translations) to a FHIR `CodeableConcept`.
@@ -593,34 +646,96 @@ mod tests {
     }
 
     #[test]
-    fn a_display_name_is_used_only_with_a_null_flavor_that_says_the_value_exists() {
-        for nf in ["OTH", "UNC", "INV"] {
+    fn a_display_name_that_names_a_value_is_kept_whatever_its_null_flavor() {
+        for (nf, issue) in [
+            (None, "coding.display.text-only"),
+            (Some("OTH"), "coding.display.text-only"),
+            (Some("UNC"), "coding.display.text-only"),
+            (Some("INV"), "coding.display.text-only"),
+            (Some("UNK"), "coding.null-flavor.display-kept"),
+            (Some("NI"), "coding.null-flavor.display-kept"),
+            (Some("ASKU"), "coding.null-flavor.display-kept"),
+            (Some("NAV"), "coding.null-flavor.display-kept"),
+            (Some("NASK"), "coding.null-flavor.display-kept"),
+            (Some("MSK"), "coding.null-flavor.display-kept"),
+            (Some("NA"), "coding.null-flavor.display-kept"),
+        ] {
             let mut c = uncoded("Latex");
-            c.null_flavor = Some(nf.into());
-            assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }), "{nf}");
-        }
-        for nf in ["UNK", "NI", "ASKU", "NAV", "NASK", "MSK", "NA"] {
-            let mut c = uncoded("Unknown");
-            c.null_flavor = Some(nf.into());
+            c.null_flavor = nf.map(Into::into);
             let (v, r) = map(&c);
-            assert_eq!(v, None, "{nf}");
-            assert_eq!(r.issues.len(), 1, "{nf}");
-            assert_eq!(r.issues[0].code, "coding.null-flavor.display-dropped");
-            assert!(!r.issues[0].message.contains("Unknown"));
+            assert_eq!(v.unwrap(), json!({ "text": "Latex" }), "{nf:?}");
+            assert_eq!(r.issues.len(), 1, "{nf:?}");
+            assert_eq!(r.issues[0].code, issue, "{nf:?}");
+            assert_eq!(r.issues[0].severity, crate::Severity::Info);
+            assert!(!r.issues[0].message.contains("Latex"));
         }
-        // The value's nullFlavor covers its translations, and a translation's covers itself.
+        // A name a placeholder's code or a quantity's flavor shares is a name.
+        for name in ["Na", "NI", "Trace", "Unknown allergen class"] {
+            let mut c = uncoded(name);
+            c.null_flavor = Some("UNK".into());
+            assert_eq!(map(&c).0.unwrap(), json!({ "text": name }), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_display_name_that_only_says_the_value_is_missing_is_dropped() {
+        for name in [
+            "Unknown",
+            " unknown. ",
+            "UNK",
+            "N/A",
+            "None",
+            "Not Applicable",
+            "No  information",
+            "NoInformation",
+            "Asked but unknown",
+            "Other",
+            "-",
+            "?",
+        ] {
+            for (nf, issue) in [
+                (Some("UNK"), "coding.null-flavor.display-dropped"),
+                (Some("NI"), "coding.null-flavor.display-dropped"),
+                (None, "coding.display.placeholder-dropped"),
+                (Some("OTH"), "coding.display.placeholder-dropped"),
+            ] {
+                let mut c = uncoded(name);
+                c.null_flavor = nf.map(Into::into);
+                let (v, r) = map(&c);
+                assert_eq!(v, None, "{name} {nf:?}");
+                assert_eq!(r.issues.len(), 1, "{name} {nf:?}");
+                assert_eq!(r.issues[0].code, issue, "{name} {nf:?}");
+                assert!(!r.issues[0].message.contains(name.trim()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_translation_names_the_value_its_placeholder_value_does_not() {
+        // The value's nullFlavor covers its translations for the report, and a translation's
+        // covers itself.
         let mut c = uncoded("Unknown");
         c.null_flavor = Some("UNK".into());
         c.translations = vec![uncoded("Latex")];
         let (v, r) = map(&c);
-        assert_eq!(v, None);
-        assert_eq!(r.issues[0].code, "coding.null-flavor.display-dropped");
+        assert_eq!(v.unwrap(), json!({ "text": "Latex" }));
+        assert_eq!(r.issues[0].code, "coding.null-flavor.display-kept");
+
         let mut unknown = uncoded("Unknown");
         unknown.null_flavor = Some("UNK".into());
         let c = Code {
             translations: vec![unknown, uncoded("Latex")],
             ..Code::default()
         };
-        assert_eq!(map(&c).0.unwrap(), json!({ "text": "Latex" }));
+        let (v, r) = map(&c);
+        assert_eq!(v.unwrap(), json!({ "text": "Latex" }));
+        assert_eq!(r.issues[0].code, "coding.display.text-only");
+
+        let mut c = uncoded("Unknown");
+        c.translations = vec![uncoded("N/A")];
+        c.translations[0].null_flavor = Some("NI".into());
+        let (v, r) = map(&c);
+        assert_eq!(v, None);
+        assert_eq!(r.issues[0].code, "coding.null-flavor.display-dropped");
     }
 }
