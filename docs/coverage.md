@@ -527,6 +527,11 @@ CI also converts the 19 complete documents in `HL7/C-CDA-Examples` and validates
 "HL7 example corpus", `scripts/corpus_gate.py`). Every error kind it found is fixed except the few listed with reasons in
 `scripts/corpus-known-errors.txt` (CPT displays, source documents that misuse a code system, vital-sign codes the base FHIR
 profiles reject). Findings and decisions: ADR 0066.
+A second CI job, "public corpora", converts the 523 documents of two public sample sets, fetched at run time at pinned
+commits because neither repository carries a licence: [jddamore/ccda-samples](https://github.com/jddamore/ccda-samples) (401 vendor
+documents) and [onc-healthit/2015-ccda-certification-samples](https://github.com/onc-healthit/2015-ccda-certification-samples)
+(122). It fails on a conversion error, a panic, or a JSON `null` in a bundle (`scripts/convert_corpora.py`). It does not run the
+validator, so it takes seconds. To move a set to a newer commit, change the pin in that script and fix what the new documents show.
 Remaining validator *warnings* come from the source data (inactive or retired codes, missing performers, value-set mismatches).
 
 ## Policy questions

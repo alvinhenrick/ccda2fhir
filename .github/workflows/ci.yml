@@ -28,6 +28,19 @@ jobs:
       - run: cargo test -p ccda-map -p ccda2fhir
       - run: cargo clippy -p ccda2fhir-server --features otel --all-targets -- -D warnings
 
+  corpora:
+    # Real-shaped input must never break the converter. Two public sample sets, fetched at pinned
+    # commits (see scripts/convert_corpora.py); no validator, so this is fast.
+    name: public corpora convert
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -q -p ccda2fhir --example convert_file
+      - run: python3 scripts/convert_corpora.py target/debug/examples/convert_file "$RUNNER_TEMP/corpora"
+
   deny:
     name: licenses and advisories
     runs-on: ubuntu-latest
