@@ -18,8 +18,11 @@ be yanked, never deleted or reused), so that merge is the one that matters.
 
 ## Setup (once)
 
-- A crates.io API token with the `publish-new` and `publish-update` scopes, saved as the repository secret
-  `CARGO_REGISTRY_TOKEN`.
+- A crates.io API token with the `publish-new` and `publish-update` scopes, saved as `CARGO_REGISTRY_TOKEN` in the
+  `release` environment (Settings > Environments), with `main` as the only branch allowed to use it. A repository
+  secret would be readable by a workflow pushed on any branch.
+- The `main` ruleset asks for one approval, and the repository admin may bypass it on a pull request, which is how a
+  release pull request is merged.
 - Settings > Actions > General > Workflow permissions > **Allow GitHub Actions to create and approve pull
   requests**.
 - Optional later: switch to crates.io Trusted Publishing (no long-lived token) once the crates exist.
