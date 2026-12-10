@@ -23,6 +23,7 @@ ccda-model.workspace = true
 ccda-terminology.workspace = true
 fhir-out.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

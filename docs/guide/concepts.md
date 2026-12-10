@@ -52,7 +52,7 @@ if you render it as HTML.
 
 ## Ids and links
 
-Resource ids are sequential per type (`condition-1`); `fullUrl` values are UUID v5 derived from the document id.
+Resource ids are sequential per type (`condition-1`); `fullUrl` values are UUID v5 derived from the document id. The library can instead derive ids from the document's own ids (see [Stable ids](library.md#stable-ids)).
 References inside the bundle (encounter, performer, subject, `addresses`, `reasonReference`, `derivedFrom`) are by
 `fullUrl`, so a bundle can be stored as is.
 
