@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "ccda-map"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "ccda-model",
  "ccda-terminology",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "ccda-model"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "roxmltree",
  "thiserror",
@@ -189,11 +189,11 @@ dependencies = [
 
 [[package]]
 name = "ccda-terminology"
-version = "0.3.3"
+version = "0.4.0"
 
 [[package]]
 name = "ccda2fhir"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "ccda-map",
  "ccda-model",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "ccda2fhir-server"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "axum",
  "ccda-map",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "ccda2fhir-wasm"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "ccda-map",
  "ccda2fhir",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "fhir-out"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",

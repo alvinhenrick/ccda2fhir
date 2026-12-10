@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0](https://github.com/alvinhenrick/ccda2fhir/compare/v0.3.3...v0.4.0) - 2026-12-10
+
+### Added
+
+- *(ids)* derive resource ids from the source document's own ids ([#124](https://github.com/alvinhenrick/ccda2fhir/pull/124))
+
 ## [0.3.3](https://github.com/alvinhenrick/ccda2fhir/compare/v0.3.2...v0.3.3) - 2026-12-09
 
 ### Fixed
