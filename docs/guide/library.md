@@ -62,6 +62,7 @@ let options = Options {
 | `profiles` | `Profiles::UsCore610` | Profiles to declare in `meta.profile`. `Profiles::None` declares none. |
 | `limits` | 50 MiB, 5,000,000 nodes, depth 256 | Input safety limits applied while parsing. Exceeding one is a `ConvertError`, not a crash. |
 | `loinc` | `None` | A `LoincTable` (from your own LOINC download) that sets each result's category. Without it results are laboratory. |
+| `ids` | `None` | An `IdStrategy` that names resources. Without it ids are positions. See [Stable ids](#stable-ids). |
 
 ## Cargo features
 
@@ -100,3 +101,25 @@ entries.
 The same document and options always give the same bundle: ids are sequential per resource type
 (`condition-1`, `condition-2`, ...) and every `fullUrl` is a UUID v5 derived from the document id, so bundles from
 different documents never collide and re-running a conversion gives identical output.
+
+## Stable ids
+
+Position ids are stable for one input only. To name an entry the same way from one document to the next, derive ids from
+the document's own ids:
+
+```rust
+use std::sync::Arc;
+use ccda2fhir::{Options, SourceIds, Uuid};
+
+// One namespace per deployment. Keep it secret and keep it: another one renames every resource.
+let namespace: Uuid = "9b2f5c0e-1d6a-4d0c-9a53-7f1e2c4b8a11".parse()?; // use your own
+let options = Options {
+    ids: Some(Arc::new(SourceIds::new(namespace))),
+    ..Options::default()
+};
+```
+
+Only some resources can be named this way. One keeps its position id, and the report says so, when it has no usable
+source id, when different entries share it, or when the patient has none. Clinical ids are tied to the patient, so two
+patients never share one while their patient ids differ. For anything else, implement `IdStrategy`. See ADR 0082 for the
+rules and their limits.

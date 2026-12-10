@@ -28,7 +28,7 @@ pub fn urn_for(seed: &str, resource_type: &str, id: &str) -> String {
 
 /// A FHIR R4 Bundle of type `collection`.
 ///
-/// Every entry gets a `fullUrl` of the form `urn:uuid:<v5 uuid>`, derived from a namespace seed
+/// Every entry added with [`Bundle::push`] gets a `fullUrl` of the form `urn:uuid:<v5 uuid>`, derived from a namespace seed
 /// (the converter uses the source document's id) plus the resource's type and id. The same input
 /// always gives the same urls, and two different documents never share them, so bundles from many
 /// documents can be loaded into one server. References between resources should use
@@ -76,6 +76,11 @@ impl Bundle {
             str::to_owned,
         );
         let url = self.url_for(resource_type, &id);
+        self.entries.push((url, resource));
+    }
+
+    /// Add a resource under a `fullUrl` the caller chose. References to it must use the same url.
+    pub fn push_at(&mut self, url: String, resource: Value) {
         self.entries.push((url, resource));
     }
 

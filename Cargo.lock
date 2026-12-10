@@ -176,6 +176,7 @@ dependencies = [
  "ccda-terminology",
  "fhir-out",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
