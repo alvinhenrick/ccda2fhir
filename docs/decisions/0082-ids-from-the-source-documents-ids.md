@@ -35,8 +35,8 @@ Two public sample sets (523 documents) show what source ids can and cannot be tr
 
 ## Consequences
 
-- On the two sample sets 45% of resources get a derived id: Practitioner 91%, Patient 71%, Condition 51%, Observation
-  50%, MedicationRequest 36%. These are test documents, so real senders will differ.
+- On the two sample sets 45% of resources get a derived id: Practitioner 92%, Patient 71%, Condition 51%, Observation
+  49%, MedicationRequest 35%. These are test documents, so real senders will differ.
 - A derived id is stable only while the sender keeps both the entry id and the patient id.
 - Two documents that give different people the same patient id still collide. In the sample sets 5 patient ids do this
   (short test numbers such as `3` and `78`), and 74 of 4,647 derived clinical ids are shared across family names because
