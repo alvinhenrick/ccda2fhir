@@ -1,6 +1,6 @@
 # 0082: Resource ids from the source document's own ids
 
-Status: proposed
+Status: accepted
 
 ## Context
 
