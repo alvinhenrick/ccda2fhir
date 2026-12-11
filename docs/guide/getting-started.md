@@ -19,8 +19,7 @@ cd ccda2fhir
 cargo build --release -p ccda2fhir-server
 ```
 
-The binary is `target/release/ccda2fhir`. (Once the crates are published, `cargo install ccda2fhir-server` does
-the same.)
+The binary is `target/release/ccda2fhir`. (`cargo install ccda2fhir-server` does the same.)
 
 ## Convert a file
 

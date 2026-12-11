@@ -1,10 +1,9 @@
 # Using the library
 
-Add the facade crate (not yet on crates.io: use a path or git dependency for now):
+Add the facade crate from [crates.io](https://crates.io/crates/ccda2fhir):
 
-```toml
-[dependencies]
-ccda2fhir = { git = "https://github.com/alvinhenrick/ccda2fhir" }
+```bash
+cargo add ccda2fhir
 ```
 
 ## Convert a document
@@ -82,7 +81,7 @@ in your build deserializes numbers that way:
 
 ```toml
 [dependencies]
-ccda2fhir = { git = "https://github.com/alvinhenrick/ccda2fhir", features = ["arbitrary_precision"] }
+ccda2fhir = { version = "0.4", features = ["arbitrary_precision"] }
 ```
 
 The `ccda2fhir` command line tool, HTTP service and WebAssembly build turn it on.
