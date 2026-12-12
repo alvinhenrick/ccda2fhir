@@ -95,8 +95,26 @@ fn ids(c: &Conversion, resource_type: &str) -> Vec<String> {
         .collect()
 }
 
+/// The issues with this code: one per resource type, each starting with how many resources.
+fn issues<'a>(c: &'a Conversion, code: &str) -> Vec<&'a str> {
+    c.report
+        .issues
+        .iter()
+        .filter(|i| i.code == code)
+        .map(|i| i.message.as_str())
+        .collect()
+}
+
+/// How many resources the issues with this code count, by the first number in each message.
 fn count(c: &Conversion, code: &str) -> usize {
-    c.report.issues.iter().filter(|i| i.code == code).count()
+    issues(c, code)
+        .iter()
+        .map(|m| {
+            m.split(|ch: char| !ch.is_ascii_digit())
+                .find_map(|n| n.parse::<usize>().ok())
+                .unwrap_or(0)
+        })
+        .sum()
 }
 
 fn references<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
@@ -114,9 +132,17 @@ fn references<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// Unique urls, unique `Type/id`, and no `urn:uuid:` reference that leads nowhere.
+/// Unique urls, unique `Type/id`, every id the uuid of its own fullUrl, and no `urn:uuid:`
+/// reference that leads nowhere.
 fn assert_consistent(case: &str, c: &Conversion) {
     let entries = entries(c);
+    for (url, resource) in &entries {
+        assert_eq!(
+            *url,
+            format!("urn:uuid:{}", resource["id"].as_str().unwrap()),
+            "{case}: an id is not its fullUrl's uuid"
+        );
+    }
     let urls: BTreeSet<&str> = entries.iter().map(|(u, _)| u.as_str()).collect();
     assert_eq!(urls.len(), entries.len(), "{case}: a fullUrl repeats");
     let names: BTreeSet<String> = entries
@@ -173,21 +199,36 @@ fn two_patients_never_share_a_clinical_id() {
 }
 
 #[test]
-fn without_a_usable_patient_id_clinical_resources_keep_position_ids() {
+fn without_a_usable_patient_id_clinical_resources_get_ids_of_their_own() {
     let ssn = r#"<id root="2.16.840.1.113883.4.1" extension="000-00-0000"/>"#;
     let c = derived(&document("A", ssn, &[(PROBLEM, "38341003")]));
-    assert_eq!(ids(&c, "Patient"), ["patient-1"]);
-    assert_eq!(ids(&c, "Condition"), ["condition-1"]);
-    assert_eq!(count(&c, "id.patient.unavailable"), 1);
+    let named = derived(&document("A", &mrn(MRN), &[(PROBLEM, "38341003")]));
+    // None of them is derived, so none matches what the same problem gets with a usable patient.
+    for kind in ["Patient", "Condition"] {
+        assert_ne!(ids(&c, kind), ids(&named, kind), "{kind}");
+    }
+    // One issue per resource type, counting every clinical resource that was held back.
+    let held_back = issues(&c, "id.patient.unavailable");
+    assert!(
+        held_back.iter().any(|m| m.contains(" Condition ")),
+        "{held_back:?}"
+    );
+    assert_eq!(held_back.len(), count_types(&held_back));
     assert_consistent("ssn only", &c);
+}
+
+fn count_types(messages: &[&str]) -> usize {
+    messages.iter().collect::<BTreeSet<_>>().len()
 }
 
 #[test]
 fn a_patient_id_that_only_names_the_issuer_is_not_used() {
     let issuer = r#"<id root="2.16.840.1.113883.19.5"/>"#;
     let c = derived(&document("A", issuer, &[(PROBLEM, "38341003")]));
-    assert_eq!(ids(&c, "Patient"), ["patient-1"]);
-    assert_eq!(ids(&c, "Condition"), ["condition-1"]);
+    let with_mrn = derived(&document("A", &mrn(MRN), &[(PROBLEM, "38341003")]));
+    assert_ne!(ids(&c, "Patient"), ids(&with_mrn, "Patient"));
+    assert_ne!(ids(&c, "Condition"), ids(&with_mrn, "Condition"));
+    assert_consistent("issuer only", &c);
 }
 
 #[test]
@@ -204,14 +245,21 @@ fn a_social_security_number_is_passed_over_for_the_next_id() {
 }
 
 #[test]
-fn different_entries_that_share_an_id_all_keep_position_ids() {
+fn different_entries_that_share_an_id_each_get_an_id_of_their_own() {
     let c = derived(&document(
         "A",
         &mrn(MRN),
         &[(PROBLEM, "38341003"), (PROBLEM, "195967001")],
     ));
-    assert_eq!(ids(&c, "Condition"), ["condition-1", "condition-2"]);
+    let named = derived(&document("A", &mrn(MRN), &[(PROBLEM, "38341003")]));
+    // Neither takes the shared id; each gets the uuid of its own fullUrl.
+    assert!(ids(&c, "Condition")
+        .iter()
+        .all(|id| !ids(&named, "Condition").contains(id)));
     assert_eq!(count(&c, "id.source.shared"), 2);
+    // One issue for the type, not one per resource, and no ids or values in it.
+    assert_eq!(issues(&c, "id.source.shared").len(), 1);
+    assert!(issues(&c, "id.source.shared")[0].starts_with("2 Condition"));
     assert_consistent("shared", &c);
 }
 
@@ -256,7 +304,9 @@ fn a_callers_own_strategy_is_used_and_guarded() {
     assert_eq!(ids(&c, "Condition"), [Uuid::from_u128(7).to_string()]);
     let two = document("A", &mrn(MRN), &[("P1", "38341003"), ("P2", "195967001")]);
     let c = convert(two.as_bytes(), &with(Careless)).unwrap();
-    assert_eq!(ids(&c, "Condition"), ["condition-1", "condition-2"]);
+    let careless = Uuid::from_u128(7).to_string();
+    assert!(!ids(&c, "Condition").contains(&careless));
+    assert_eq!(ids(&c, "Condition").len(), 2);
     assert_consistent("careless", &c);
 }
 
@@ -292,4 +342,110 @@ fn every_fixture_stays_consistent_and_the_report_holds_no_values() {
 fn the_namespace_does_not_show_in_debug_output() {
     let shown = format!("{:?}", with(SourceIds::new(namespace(0xABCDEF))));
     assert!(!shown.to_lowercase().contains("abcdef"), "{shown}");
+}
+
+#[test]
+fn a_resource_without_a_derived_id_never_collides_across_documents_or_patients() {
+    // The same position in two documents, about two people, neither with a usable patient id.
+    let ssn = |n: &str| format!(r#"<id root="2.16.840.1.113883.4.1" extension="{n}"/>"#);
+    let a = derived(&document("A", &ssn("1"), &[(PROBLEM, "38341003")]));
+    let b = derived(&document("B", &ssn("2"), &[(PROBLEM, "38341003")]));
+    for kind in ["Patient", "Condition", "Composition"] {
+        let both: Vec<_> = ids(&a, kind).into_iter().chain(ids(&b, kind)).collect();
+        let unique: BTreeSet<_> = both.iter().collect();
+        assert_eq!(unique.len(), both.len(), "{kind}: an id is written twice");
+    }
+    // The same document converted twice gives the same ids.
+    let again = derived(&document("A", &ssn("1"), &[(PROBLEM, "38341003")]));
+    assert_eq!(ids(&a, "Condition"), ids(&again, "Condition"));
+}
+
+/// A problem list with one problem, and one encounter per id, each with that problem as its
+/// encounter diagnosis. The problem list entry and the diagnoses share the observation id.
+fn visits(document_id: &str, encounters: &[&str], with_problem_list: bool) -> String {
+    let problem_list = if with_problem_list {
+        document(document_id, &mrn(MRN), &[(PROBLEM, "38341003")])
+    } else {
+        document(document_id, &mrn(MRN), &[])
+    };
+    let encounters: String = encounters
+        .iter()
+        .map(|e| {
+            format!(
+                r#"<entry typeCode="DRIV"><encounter classCode="ENC" moodCode="EVN">
+  <templateId root="2.16.840.1.113883.10.20.22.4.49"/>
+  <id root="1.3.6.1.4.1.22812.4.1" extension="{e}"/>
+  <code code="99213" codeSystem="2.16.840.1.113883.6.12"/>
+  <effectiveTime><low value="20240601090000-0500"/></effectiveTime>
+  <entryRelationship typeCode="REFR"><act classCode="ACT" moodCode="EVN">
+    <templateId root="2.16.840.1.113883.10.20.22.4.80"/>
+    <code code="29308-4" codeSystem="2.16.840.1.113883.6.1"/><statusCode code="active"/>
+    <entryRelationship typeCode="SUBJ"><observation classCode="OBS" moodCode="EVN">
+      <templateId root="2.16.840.1.113883.10.20.22.4.4"/>
+      <id root="2.16.840.1.113883.19.2" extension="{PROBLEM}"/>
+      <code code="282291009" codeSystem="2.16.840.1.113883.6.96"/><statusCode code="completed"/>
+      <effectiveTime><low value="20240601"/></effectiveTime>
+      <value xsi:type="CD" code="38341003" codeSystem="2.16.840.1.113883.6.96"/>
+    </observation></entryRelationship>
+  </act></entryRelationship>
+</encounter></entry>"#
+            )
+        })
+        .collect();
+    let section = format!(
+        r#"<component><section>
+    <templateId root="2.16.840.1.113883.10.20.22.2.22.1"/>
+    <code code="46240-8" codeSystem="2.16.840.1.113883.6.1"/>
+    {encounters}
+  </section></component>"#
+    );
+    problem_list.replace("</structuredBody>", &format!("{section}</structuredBody>"))
+}
+
+fn encounter_diagnoses(c: &Conversion) -> Vec<String> {
+    of_type(c, "Condition")
+        .into_iter()
+        .filter(|(_, r)| r["encounter"].is_object())
+        .map(|(_, r)| r["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn each_visits_diagnosis_has_its_own_stable_id_and_frees_the_problem_list_copy() {
+    let c = derived(&visits("A", &["ENC-1", "ENC-2"], true));
+    let diagnoses = encounter_diagnoses(&c);
+    assert_eq!(diagnoses.len(), 2);
+    assert_ne!(diagnoses[0], diagnoses[1]);
+    // Three Conditions, none of which fell back: the problem list copy kept the id the source gave.
+    assert_eq!(ids(&c, "Condition").len(), 3);
+    assert_eq!(count(&c, "id.source.shared"), 0);
+    assert_eq!(count(&c, "id.source.declined"), 0);
+    assert_consistent("visits", &c);
+
+    // A later document that repeats one visit and adds another: the repeated visit keeps its ids.
+    let later = derived(&visits("B", &["ENC-2", "ENC-3"], true));
+    let again = encounter_diagnoses(&later);
+    assert!(again.contains(&diagnoses[1]));
+    assert!(!again.contains(&diagnoses[0]));
+    let problem = |c: &Conversion| {
+        of_type(c, "Condition")
+            .into_iter()
+            .find(|(_, r)| r["encounter"].is_null())
+            .map(|(_, r)| r["id"].clone())
+    };
+    assert_eq!(problem(&c), problem(&later));
+}
+
+#[test]
+fn a_diagnosis_whose_encounter_has_no_identifier_gets_no_derived_id() {
+    let xml = visits("A", &["ENC-1"], true).replace(
+        r#"<id root="1.3.6.1.4.1.22812.4.1" extension="ENC-1"/>"#,
+        "",
+    );
+    let c = derived(&xml);
+    // The problem list copy still gets the source's id; the diagnosis does not take it.
+    let named = derived(&document("A", &mrn(MRN), &[(PROBLEM, "38341003")]));
+    assert!(ids(&c, "Condition").contains(&ids(&named, "Condition")[0]));
+    assert_eq!(count(&c, "id.source.declined"), 1);
+    assert_consistent("no encounter id", &c);
 }
