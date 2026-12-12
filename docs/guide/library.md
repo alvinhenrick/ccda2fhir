@@ -118,7 +118,8 @@ let options = Options {
 };
 ```
 
-Only some resources can be named this way. One keeps its position id, and the report says so, when it has no usable
-source id, when different entries share it, or when the patient has none. Clinical ids are tied to the patient, so two
-patients never share one while their patient ids differ. For anything else, implement `IdStrategy`. See ADR 0082 for the
-rules and their limits.
+Only some resources can be named this way. One that cannot gets the uuid of its own `fullUrl` as its id: unique, so safe
+to write, but not the same in another document. That happens when it has no usable source id, when different entries
+share it, or when the patient has none, and the report says so once per resource type and reason, with a count. Clinical
+ids are tied to the patient, so two patients never share one while their patient ids differ. An encounter diagnosis is
+also tied to its encounter. For anything else, implement `IdStrategy`. See ADR 0082 for the rules and their limits.

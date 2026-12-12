@@ -23,15 +23,24 @@ Two public sample sets (523 documents) show what source ids can and cannot be tr
 - The identifier used is the resource's first with a system and a value that is not a social security number. It comes
   from the element the resource maps from, so a concern act's id does not name its observation's Condition.
 - **Clinical resources are scoped to the patient** (a change from #123). Everything except Patient, Practitioner,
-  Organization and Location hashes the patient's derived id. If the patient has none, they all keep position ids
+  Organization and Location hashes the patient's derived id. If the patient has none, none of them is named
   (`id.patient.unavailable`).
+- **An encounter diagnosis also hashes its encounter's identifier.** The mapper makes it a Condition of its own, with the
+  same source identifier as the problem-list copy of the problem, so without this the two always share an id and both
+  fall back (#129). One whose encounter has no identifier is not named, and no longer takes the problem-list copy's id.
+  This is the one resource type the built-in strategy treats specially. A custom `IdStrategy` sees the encounter's
+  identifier in `IdSource::encounter` and can ignore it.
 - For the Patient, an OID with no extension is passed over: it names the issuer, so every patient of that sender would be
   one.
-- The converter guards every strategy. Resources given the same id keep position ids unless they are identical apart from
+- The converter guards every strategy. Resources given the same id are not named unless they are identical apart from
   the id (`id.source.shared`). Identical copies become one resource, and references follow (`id.source.collapsed`).
 - A renamed resource's `fullUrl` is `urn:uuid:<id>`, with no part of the document id in it.
-- Every other fallback is reported (`id.source.absent`, `id.source.declined`). Messages hold resource types and position
-  ids only. Provenance is not reported: R4 gives it no identifier.
+- **A resource that is not named takes the uuid of its own `fullUrl` as its id** (#130), not its position id. The `fullUrl`
+  comes from the document id, the type and the position, so the id is unique across documents and patients and safe to
+  write to a server that updates by id. It is not stable: the same entry in a later document gets another one. Every id
+  in the bundle is then the uuid in its `fullUrl`.
+- Every other fallback is reported (`id.source.absent`, `id.source.declined`), once per resource type and reason with a
+  count (#131). Messages hold resource types and counts only. Provenance is not reported: R4 gives it no identifier.
 
 ## Consequences
 
@@ -49,6 +58,9 @@ Two public sample sets (523 documents) show what source ids can and cannot be tr
   values, so the namespace is a secret.
 - Consumers still need `identifier` (conditional create) or their own matching.
 - `Options` has a new field, which breaks a struct literal written without `..Options::default()`.
+
+- A document with no `id` has an empty seed, so its fallback ids collide with those of any other document without one.
+  C-CDA requires the id.
 
 ## Not done
 
