@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1](https://github.com/alvinhenrick/ccda2fhir/compare/v0.4.0...v0.4.1) - 2026-12-12
+
+### Fixed
+
+- *(ids)* safe fallback ids, a stable id per visit's diagnosis, one report per type ([#132](https://github.com/alvinhenrick/ccda2fhir/pull/132))
+
 ## [0.4.0](https://github.com/alvinhenrick/ccda2fhir/compare/v0.3.3...v0.4.0) - 2026-12-10
 
 ### Added
