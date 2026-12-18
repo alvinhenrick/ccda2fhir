@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use axum::{
     body::Bytes,
-    extract::{Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -115,6 +115,9 @@ pub fn router(config: &Config) -> Router {
     app.route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(|| async { "ok" }))
         .with_state(config.loinc.clone())
+        // One body limit, `max_body_bytes`, for every request. axum's own 2 MB default for the
+        // `Bytes` extractor is turned off so that it doesn't apply first.
+        .layer(DefaultBodyLimit::disable())
         .layer(RequestBodyLimitLayer::new(config.max_body_bytes))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -460,6 +463,57 @@ mod tests {
         };
         let (status, _) = call(post_doc(Some("application/xml"), DOC, "/convert"), &config).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    /// The test document followed by a comment, `len` bytes in all.
+    fn padded_doc(len: usize) -> String {
+        let fill = len - DOC.len() - "<!---->".len();
+        format!("{DOC}<!--{}-->", "x".repeat(fill))
+    }
+
+    /// A request for `body`, with or without a `Content-Length` header.
+    fn post_sized(body: String, with_length: bool) -> Request<Body> {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri("/convert")
+            .header(header::CONTENT_TYPE, "application/xml");
+        if with_length {
+            b = b.header(header::CONTENT_LENGTH, body.len());
+        }
+        b.body(Body::from(body)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn bodies_over_two_mb_are_accepted_up_to_the_limit() {
+        const MIB: usize = 1024 * 1024;
+        let config = Config {
+            max_body_bytes: 4 * MIB,
+            ..Config::default()
+        };
+        for with_length in [true, false] {
+            let (status, body) = call(post_sized(padded_doc(3 * MIB), with_length), &config).await;
+            assert_eq!(status, StatusCode::OK, "Content-Length sent: {with_length}");
+            assert_eq!(body["resourceType"], "Bundle");
+
+            let (status, _) = call(post_sized(padded_doc(4 * MIB + 1), with_length), &config).await;
+            assert_eq!(
+                status,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Content-Length sent: {with_length}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_limit_is_ten_mib() {
+        const LIMIT: usize = 10 * 1024 * 1024;
+        for (len, expected) in [
+            (LIMIT, StatusCode::OK),
+            (LIMIT + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let (status, _) = call(post_sized(padded_doc(len), true), &Config::default()).await;
+            assert_eq!(status, expected, "{len} bytes");
+        }
     }
 
     #[tokio::test]
