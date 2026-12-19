@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2](https://github.com/alvinhenrick/ccda2fhir/compare/v0.4.1...v0.4.2) - 2026-12-19
+
+### Fixed
+
+- *(server)* respect `--max-body-bytes` for bodies over 2 MB ([#137](https://github.com/alvinhenrick/ccda2fhir/pull/137))
+
 ## [0.4.1](https://github.com/alvinhenrick/ccda2fhir/compare/v0.4.0...v0.4.1) - 2026-12-12
 
 ### Fixed
